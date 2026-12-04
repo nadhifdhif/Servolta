@@ -33,7 +33,7 @@ export function validateProduct(payload, existingSkus = []) {
 
   const name = String(payload.name ?? '').trim()
   if (!name) errors.name = ['Nama produk wajib diisi.']
-  else if (name.length > 150) errors.name = ['Nama produk maksimal 150 karakter.']
+  else if (name.length > 300) errors.name = ['Nama produk maksimal 300 karakter.']
 
   const { incomplete } = cleanSpecs(payload.specs)
   if (incomplete) errors.specs = ['Setiap baris spesifikasi harus punya nama dan nilai.']

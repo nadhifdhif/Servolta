@@ -22,7 +22,12 @@ test('validateProduct: SKU', () => {
 
 test('validateProduct: nama dan spesifikasi', () => {
   assert.ok(validateProduct({ sku: 'A1', name: '  ' }).name)
-  assert.ok(validateProduct({ sku: 'A1', name: 'x'.repeat(151) }).name)
+  assert.ok(validateProduct({ sku: 'A1', name: 'x'.repeat(301) }).name)
+  assert.deepEqual(
+    validateProduct({ sku: 'A1', name: 'x'.repeat(300) }),
+    {},
+    'nama 300 karakter sah',
+  )
   assert.ok(validateProduct({ sku: 'A1', name: 'x', specs: [{ label: 'Berat', value: '' }] }).specs)
   assert.deepEqual(validateProduct({ sku: 'A1', name: 'x', specs: [{ label: '', value: '' }] }), {})
   assert.ok(

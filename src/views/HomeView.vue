@@ -62,9 +62,23 @@ const additions = computed(() => [
     denied: 'Tidak tersedia untuk role Anda.',
   },
   {
+    to: 'faq-import',
+    title: 'Impor FAQ',
+    text: 'Unggah banyak FAQ dari Excel atau CSV, dengan pratinjau.',
+    allowed: can('write_faq'),
+    denied: 'Tidak tersedia untuk role Anda.',
+  },
+  {
     to: 'sku-new',
     title: 'Tambah SKU',
     text: 'Daftarkan produk baru beserta spesifikasinya.',
+    allowed: can('write_products'),
+    denied: 'Tidak tersedia untuk role Anda.',
+  },
+  {
+    to: 'sku-import',
+    title: 'Impor SKU',
+    text: 'Unggah daftar SKU dari Excel atau CSV, dengan pratinjau.',
     allowed: can('write_products'),
     denied: 'Tidak tersedia untuk role Anda.',
   },

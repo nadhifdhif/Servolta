@@ -1930,3 +1930,246 @@ h3 {
 .user-row .btn {
   white-space: nowrap;
 }
+
+/* ---------- impor SKU ---------- */
+/* Kolom grid halaman tidak boleh melebar mengikuti isi (tabel menggulir di dalam wadahnya). */
+.import-page {
+  grid-template-columns: minmax(0, 1fr);
+}
+.import-page > * {
+  min-width: 0;
+}
+/* Judul halaman dengan tombol aksi di kanan (turun ke bawah bila sempit). */
+.page-hero.hero-with-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+.hero-with-action > div {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+.hero-with-action .btn {
+  flex: none;
+}
+.import-upload {
+  display: grid;
+  gap: 12px;
+}
+.import-hint p {
+  margin: 0 0 6px;
+}
+.import-hint .link-btn {
+  color: var(--link);
+}
+.import-hint code {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 0.85em;
+}
+.import-summary {
+  display: grid;
+  gap: 12px;
+}
+.import-summary .card-head {
+  margin-bottom: 0;
+}
+.import-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 1rem;
+  word-break: break-all;
+}
+.import-toolbar {
+  gap: 12px;
+}
+.import-bulk {
+  margin: 0;
+}
+.import-ignored {
+  margin: 0;
+}
+.product-name {
+  display: block;
+  max-width: 14rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.3;
+}
+.faq-import-table .col-qa {
+  min-width: 20rem;
+}
+.qa-question {
+  display: block;
+}
+.qa-text {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.qa-answer {
+  color: var(--muted);
+}
+.col-qa .link-btn {
+  margin-top: 2px;
+}
+.per-page {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+.per-page .input {
+  width: auto;
+  min-width: 4.5rem;
+}
+.table-card {
+  padding: 0;
+}
+.table-card.loading {
+  opacity: 0.6;
+}
+.import-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+.import-table th,
+.import-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.import-table th {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.import-table .col-check {
+  width: 2.5rem;
+  text-align: center;
+}
+.import-table .col-line {
+  width: 3.5rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.import-table .col-note {
+  min-width: 12rem;
+  color: var(--muted);
+}
+.import-table .sku-chip {
+  white-space: nowrap;
+}
+.import-row.row-problem td {
+  background: color-mix(in srgb, var(--danger) 6%, var(--surface));
+}
+.import-row.row-same td {
+  color: var(--muted);
+}
+.name-old,
+.name-new {
+  display: block;
+}
+.name-old {
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-decoration: line-through;
+}
+.name-new {
+  font-weight: 600;
+}
+.warn-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  color: var(--warn-text);
+}
+.warn-text .icon {
+  margin-top: 3px;
+  flex: none;
+}
+.badge.status-new {
+  color: var(--ts);
+  border-color: color-mix(in srgb, var(--ts) 40%, var(--border));
+}
+.badge.status-changed {
+  background: var(--warn-soft);
+  border-color: transparent;
+  color: var(--warn-text);
+}
+.badge.status-problem {
+  background: var(--danger-soft);
+  border-color: transparent;
+  color: var(--danger);
+}
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 12px;
+}
+.pager-gap {
+  padding: 0 4px;
+  color: var(--muted);
+}
+.import-count {
+  margin: 0;
+  padding: 0 12px 12px;
+  text-align: center;
+}
+.import-commit {
+  display: grid;
+  gap: 10px;
+}
+.import-commit-text,
+.import-confirm p {
+  margin: 0;
+}
+.import-confirm {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warn-text) 35%, var(--border));
+  border-radius: var(--radius);
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+.import-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 0;
+}
+.import-result dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.import-result dd {
+  margin: 0;
+  font-size: 1.4rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 720px) {
+  /* Di layar sempit tabel menggulir ke samping, bukan menekan teks menjadi kolom sempit. */
+  .import-table {
+    min-width: 40rem;
+  }
+  .import-table .col-note {
+    min-width: 9rem;
+  }
+}

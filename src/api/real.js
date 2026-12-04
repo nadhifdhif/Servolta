@@ -14,6 +14,18 @@
 //   POST   /products/{id}/datasheet-documents -> multipart: title, rev, file (PDF, maks. 20 MB)
 //   DELETE /datasheet-documents/{id}  -> 204
 //   POST   /products                  -> { data: { id, sku, name } }      (semua role kecuali intern)
+//   POST   /imports/sku               -> multipart: file (.xlsx/.csv) -> { data: batch }   (analisis; belum menyimpan produk)
+//   GET    /imports/{id}              -> { data: batch }
+//   GET    /imports/{id}/rows         -> ?status=&warning=1&q=&page=&per_page= -> { data: [row], meta: { current_page, last_page, per_page, total } }
+//   PUT    /imports/{id}/selection    -> body { selected, ids: [..] } atau { selected, status: 'new'|'changed'|'all' } -> { data: batch }
+//   POST   /imports/{id}/commit       -> { data: batch } dengan result { created, updated, skipped }
+//   DELETE /imports/{id}              -> 204 (batalkan pratinjau)
+//   POST   /faq-imports/preview       -> multipart: file (.xlsx/.csv) -> { data: { filename, total_rows, counts, warnings, ignored_columns, rows } }  (tanpa menulis apa pun)
+//   POST   /faq-imports/commit        -> multipart: file (berkas yang SAMA), new[] dan changed[] (nomor baris terpilih) -> { data: { result: { created, updated, skipped } } }
+//   Impor FAQ tidak punya penampung di server: berkas dianalisis ulang saat simpan (lihat docs/IMPORT.md di repo backend).
+//   batch: { id, kind, filename, status: 'preview'|'committed'|'discarded', expired, total_rows, counts: { new, same, changed, problem },
+//            selected: { new, changed }, warnings, result, expires_at, created_at, committed_at }
+//   row:   { id, line, sku, name, status, selected, existing_name, message, warning }
 //   PUT    /products/{id}/specs       -> body { specs: [{ label, value }] }
 //   GET    /products/{id}/selling     -> { data: [{ id, product_id, type: 'upsell'|'cross', target: { id, sku, name }, pitch, updated_at }] }
 //   POST   /products/{id}/selling     -> body { type, target_id, pitch }  (semua role kecuali intern)
@@ -125,6 +137,38 @@ export async function createProduct({ sku, name, specs = [] }) {
   const rows = specs.filter((r) => r.label?.trim() && r.value?.trim())
   if (rows.length) await request('PUT', `/products/${product.id}/specs`, { specs: rows })
   return product
+}
+export async function importSku(file) {
+  const form = new FormData()
+  form.append('file', file)
+  return (await request('POST', '/imports/sku', form)).data
+}
+export const getImport = async (id) => (await request('GET', `/imports/${id}`)).data
+// Mengembalikan { data: [baris], meta: { current_page, last_page, per_page, total } }.
+export async function listImportRows(id, params = {}) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') query.set(key, String(value))
+  }
+  const suffix = query.toString()
+  return request('GET', `/imports/${id}/rows${suffix ? `?${suffix}` : ''}`)
+}
+export const selectImportRows = async (id, payload) =>
+  (await request('PUT', `/imports/${id}/selection`, payload)).data
+export const commitImport = async (id) => (await request('POST', `/imports/${id}/commit`)).data
+export const discardImport = (id) => request('DELETE', `/imports/${id}`)
+// Impor FAQ: pratinjau tidak menulis apa pun; simpan mengirim berkas yang sama + nomor baris terpilih.
+export async function previewFaqImport(file) {
+  const form = new FormData()
+  form.append('file', file)
+  return (await request('POST', '/faq-imports/preview', form)).data
+}
+export async function commitFaqImport(file, { new: newLines = [], changed = [] } = {}) {
+  const form = new FormData()
+  form.append('file', file)
+  for (const line of newLines) form.append('new[]', String(line))
+  for (const line of changed) form.append('changed[]', String(line))
+  return (await request('POST', '/faq-imports/commit', form)).data.result
 }
 export const listSelling = async (productId) =>
   (await request('GET', `/products/${productId}/selling`)).data

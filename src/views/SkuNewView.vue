@@ -85,11 +85,14 @@ async function submit() {
 
 <template>
   <section class="search-page">
-    <header class="page-hero">
+    <header class="page-hero hero-with-action">
       <div>
         <h1>Tambah SKU</h1>
         <p class="muted">Daftarkan produk baru. Spesifikasi boleh diisi sekarang atau nanti.</p>
       </div>
+      <RouterLink :to="{ name: 'sku-import' }" class="btn">
+        <Icon name="upload" :size="16" /> Impor dari Excel
+      </RouterLink>
     </header>
 
     <div v-if="created" class="card done" role="status">

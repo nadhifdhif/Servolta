@@ -5,6 +5,27 @@ import { MOCK_DOCUMENTS, MOCK_SPECS, MOCK_WIRING } from './mockFiles.js'
 import { MOCK_SELLING } from './mockSelling.js'
 import { extOf, todayIso, validateUpload } from '../lib/files.js'
 import { cleanSpecs, normalizeSku, validateProduct } from '../lib/products.js'
+import {
+  ImportFileError,
+  MAX_ROWS,
+  analyzeSkuRows,
+  cleanSku,
+  cleanText,
+  decodeCsvBytes,
+  detectColumns,
+  extractRecords,
+  formatCount,
+  isSelectable,
+  parseCsv,
+  validateImportFile,
+} from '../lib/skuImport.js'
+import {
+  analyzeFaqRows,
+  detectFaqColumns,
+  extractFaqRecords,
+  planFaqImport,
+  summarizeRows,
+} from '../lib/faqImport.js'
 import { ROLE_LABELS, manageableRoles } from '../lib/roles.js'
 import { generateCode, normalizeCode } from '../lib/loginCode.js'
 import { validatePasswordChange, validateUser } from '../lib/users.js'
@@ -16,6 +37,7 @@ import { tokenStorage } from './token.js'
 const FAQ_KEY = 'servolta_mock_faqs'
 const PRODUCT_KEY = 'servolta_mock_products'
 const SELLING_KEY = 'servolta_mock_selling'
+const NAME_KEY = 'servolta_mock_product_names'
 let DELAY_MS = 250
 const delay = (factor = 1) => new Promise((resolve) => setTimeout(resolve, DELAY_MS * factor))
 
@@ -64,8 +86,10 @@ let faqs = loadFaqs()
 
 // Produk tambahan (dari menu Tambah SKU) disimpan di browser; produk bawaan tetap dari mockData.js.
 let extraProducts = loadJson(PRODUCT_KEY) ?? [] // [{ id, sku, name, specs }]
+// Nama baru untuk produk bawaan (mockData.js) yang diubah lewat impor SKU: { [id]: nama }.
+let nameOverrides = loadJson(NAME_KEY) ?? {}
 const allProducts = () => [
-  ...MOCK_PRODUCTS,
+  ...MOCK_PRODUCTS.map((p) => (nameOverrides[p.id] ? { ...p, name: nameOverrides[p.id] } : p)),
   ...extraProducts.map(({ id, sku, name }) => ({ id, sku, name })),
 ]
 const specsOf = (id) => extraProducts.find((p) => p.id === id)?.specs ?? MOCK_SPECS[id] ?? []
@@ -390,6 +414,349 @@ export async function createProduct(payload) {
   return { id: product.id, sku: product.sku, name: product.name }
 }
 
+// ------------------------------------------------------------------ impor SKU
+// Mencerminkan ImportController/SkuImportService di backend (lihat docs/IMPORT.md di repo backend).
+// Mode contoh hanya membaca .csv: membaca .xlsx di browser butuh pustaka tambahan.
+
+const IMPORT_TTL_MS = 24 * 60 * 60 * 1000
+let imports = new Map()
+let nextImportId = 1
+
+const importFileError = (message) => new ApiError(message, 422, { file: [message] })
+
+function importUser() {
+  const user = currentUser()
+  if (!user.permissions.write_products) {
+    throw new ApiError('Role Anda tidak boleh mengelola produk dan dokumen.', 403)
+  }
+  return user
+}
+
+function ownImport(id) {
+  const user = importUser()
+  const batch = imports.get(Number(id))
+  if (!batch) throw new ApiError('Not found.', 404)
+  if (batch.userId !== user.id && user.role !== 'admin') {
+    throw new ApiError('Impor ini milik pengguna lain.', 403)
+  }
+  return batch
+}
+
+const importExpired = (batch) =>
+  batch.status === 'preview' && Date.now() - batch.createdAt > IMPORT_TTL_MS
+
+function assertImportOpen(batch) {
+  if (batch.status === 'committed') throw new ApiError('Impor ini sudah disimpan.', 409)
+  if (batch.status === 'discarded') throw new ApiError('Impor ini sudah dibatalkan.', 409)
+  if (importExpired(batch)) {
+    throw new ApiError(
+      'Pratinjau sudah kedaluwarsa (lebih dari 24 jam). Unggah ulang berkasnya.',
+      409,
+    )
+  }
+}
+
+function importView(batch) {
+  const counts = { new: 0, same: 0, changed: 0, problem: 0 }
+  const selected = { new: 0, changed: 0 }
+  let warnings = 0
+  for (const row of batch.rows) {
+    counts[row.status]++
+    if (row.selected && row.status in selected) selected[row.status]++
+    if (row.warning) warnings++
+  }
+  return {
+    id: batch.id,
+    kind: 'sku',
+    filename: batch.filename,
+    status: batch.status,
+    expired: importExpired(batch),
+    total_rows: batch.totalRows,
+    counts,
+    selected,
+    warnings,
+    result: batch.result ? { ...batch.result } : null,
+    expires_at: new Date(batch.createdAt + IMPORT_TTL_MS).toISOString(),
+    created_at: new Date(batch.createdAt).toISOString(),
+    committed_at: batch.committedAt ? new Date(batch.committedAt).toISOString() : null,
+  }
+}
+
+const importRowView = (row) => ({
+  id: row.id,
+  line: row.line,
+  sku: row.sku,
+  name: row.name,
+  status: row.status,
+  selected: row.selected,
+  existing_name: row.existing_name,
+  message: row.message,
+  warning: row.warning,
+})
+
+export async function importSku(file) {
+  await delay()
+  const user = importUser()
+  const invalid = validateImportFile(file)
+  if (invalid) throw importFileError(invalid)
+  if (!/\.csv$/i.test(file.name)) {
+    throw importFileError('Mode contoh hanya bisa membaca .csv. Gunakan backend asli untuk .xlsx.')
+  }
+
+  let records
+  try {
+    const rows = parseCsv(decodeCsvBytes(new Uint8Array(await file.arrayBuffer())))
+    records = extractRecords(rows, detectColumns(rows))
+  } catch (e) {
+    if (e instanceof ImportFileError) throw importFileError(e.message)
+    throw e
+  }
+  if (!records.length) throw importFileError('Tidak ada baris data di bawah judul kolom.')
+  if (records.length > MAX_ROWS) {
+    throw importFileError(
+      `Berkas berisi ${formatCount(records.length)} baris data; batas per impor ${formatCount(MAX_ROWS)} baris. Bagi menjadi beberapa berkas.`,
+    )
+  }
+
+  const rows = analyzeSkuRows(records, allProducts()).map((row, index) => ({
+    id: index + 1,
+    ...row,
+  }))
+  const batch = {
+    id: nextImportId++,
+    userId: user.id,
+    filename: String(file.name).slice(0, 255),
+    status: 'preview',
+    totalRows: rows.length,
+    rows,
+    result: null,
+    createdAt: Date.now(),
+    committedAt: null,
+  }
+  imports.set(batch.id, batch)
+  return importView(batch)
+}
+
+export async function getImport(id) {
+  await delay(0.4)
+  return importView(ownImport(id))
+}
+
+export async function listImportRows(id, params = {}) {
+  await delay(0.4)
+  const batch = ownImport(id)
+  const { status = '', warning = '', q = '', page = 1, per_page: perPage = 50 } = params
+
+  const errors = {}
+  if (status && !['new', 'same', 'changed', 'problem'].includes(status))
+    errors.status = ['Status tidak valid.']
+  if (!(Number(perPage) >= 10 && Number(perPage) <= 200))
+    errors.per_page = ['Jumlah per halaman harus 10 sampai 200.']
+  if (!(Number(page) >= 1)) errors.page = ['Halaman tidak valid.']
+  if (Object.keys(errors).length) throw new ApiError('Data tidak valid.', 422, errors)
+
+  const needle = String(q).trim().toLowerCase()
+  const filtered = batch.rows.filter(
+    (row) =>
+      (!status || row.status === status) &&
+      (!warning || row.warning) &&
+      (!needle ||
+        row.sku.toLowerCase().includes(needle) ||
+        row.name.toLowerCase().includes(needle)),
+  )
+  const size = Number(perPage)
+  const current = Number(page)
+  return {
+    data: filtered.slice((current - 1) * size, current * size).map(importRowView),
+    meta: {
+      current_page: current,
+      last_page: Math.max(1, Math.ceil(filtered.length / size)),
+      per_page: size,
+      total: filtered.length,
+    },
+  }
+}
+
+export async function selectImportRows(id, payload = {}) {
+  await delay(0.4)
+  const batch = ownImport(id)
+
+  const errors = {}
+  if (typeof payload.selected !== 'boolean')
+    errors.selected = ['Tentukan baris dipilih atau tidak.']
+  const hasIds = Array.isArray(payload.ids) && payload.ids.length > 0
+  if (!hasIds && !payload.status) errors.ids = ['Sebutkan baris yang dipilih.']
+  if (payload.status && !['new', 'changed', 'all'].includes(payload.status)) {
+    errors.status = ['Status pilihan tidak valid.']
+  }
+  if (hasIds && payload.ids.length > 1000) {
+    errors.ids = ['Maksimal 1.000 baris sekali pilih; gunakan pilihan per status.']
+  }
+  if (Object.keys(errors).length) throw new ApiError('Data tidak valid.', 422, errors)
+
+  assertImportOpen(batch)
+  const ids = hasIds ? new Set(payload.ids.map(Number)) : null
+  for (const row of batch.rows) {
+    if (!isSelectable(row)) continue
+    if (ids && !ids.has(row.id)) continue
+    if (payload.status && payload.status !== 'all' && row.status !== payload.status) continue
+    row.selected = payload.selected
+  }
+  return importView(batch)
+}
+
+export async function commitImport(id) {
+  await delay()
+  const batch = ownImport(id)
+  assertImportOpen(batch)
+
+  const chosen = batch.rows.filter((row) => row.selected && isSelectable(row))
+  if (!chosen.length) throw new ApiError('Belum ada baris yang dipilih.', 422)
+
+  let created = 0
+  let updated = 0
+  let skipped = 0
+  for (const row of chosen) {
+    const current = allProducts().find((p) => cleanSku(p.sku) === cleanSku(row.sku))
+    if (row.status === 'new') {
+      if (current) {
+        skipped++ // SKU ini sudah dibuat sejak pratinjau
+        continue
+      }
+      extraProducts = [
+        ...extraProducts,
+        {
+          id: Math.max(0, ...allProducts().map((p) => p.id)) + 1,
+          sku: row.sku,
+          name: row.name,
+          specs: [],
+        },
+      ]
+      created++
+    } else if (!current || cleanText(current.name) === row.name) {
+      skipped++
+    } else if (extraProducts.some((p) => p.id === current.id)) {
+      extraProducts = extraProducts.map((p) => (p.id === current.id ? { ...p, name: row.name } : p))
+      updated++
+    } else {
+      nameOverrides = { ...nameOverrides, [current.id]: row.name }
+      updated++
+    }
+  }
+  saveJson(PRODUCT_KEY, extraProducts)
+  saveJson(NAME_KEY, nameOverrides)
+
+  batch.status = 'committed'
+  batch.committedAt = Date.now()
+  batch.result = { created, updated, skipped }
+  return importView(batch)
+}
+
+export async function discardImport(id) {
+  await delay(0.4)
+  const batch = ownImport(id)
+  if (batch.status === 'committed') {
+    throw new ApiError('Impor yang sudah disimpan tidak bisa dibatalkan.', 409)
+  }
+  if (batch.status === 'discarded') throw new ApiError('Impor ini sudah dibatalkan.', 409)
+  batch.rows = []
+  batch.status = 'discarded'
+  return null
+}
+
+// ------------------------------------------------------------------ impor FAQ
+// Mencerminkan FaqImportController/FaqImportService di backend: tanpa penampung; berkas dianalisis ulang saat
+// simpan. Mode contoh hanya membaca .csv.
+
+async function readFaqCsv(file) {
+  const invalid = validateImportFile(file)
+  if (invalid) throw importFileError(invalid)
+  if (!/\.csv$/i.test(file.name)) {
+    throw importFileError('Mode contoh hanya bisa membaca .csv. Gunakan backend asli untuk .xlsx.')
+  }
+
+  let records
+  let ignored
+  try {
+    const rows = parseCsv(decodeCsvBytes(new Uint8Array(await file.arrayBuffer())))
+    const columns = detectFaqColumns(rows)
+    records = extractFaqRecords(rows, columns)
+    ignored = columns.ignored
+  } catch (e) {
+    if (e instanceof ImportFileError) throw importFileError(e.message)
+    throw e
+  }
+  if (!records.length) throw importFileError('Tidak ada baris data di bawah judul kolom.')
+  if (records.length > MAX_ROWS) {
+    throw importFileError(
+      `Berkas berisi ${formatCount(records.length)} baris data; batas per impor ${formatCount(MAX_ROWS)} baris. Bagi menjadi beberapa berkas.`,
+    )
+  }
+  return { records, ignored }
+}
+
+export async function previewFaqImport(file) {
+  await delay()
+  requireFaqWrite()
+  const { records, ignored } = await readFaqCsv(file)
+
+  const rows = analyzeFaqRows(records, allProducts(), faqs)
+  const { counts, warnings } = summarizeRows(rows)
+  return {
+    filename: String(file.name).slice(0, 255),
+    total_rows: rows.length,
+    counts,
+    warnings,
+    ignored_columns: ignored,
+    rows,
+  }
+}
+
+export async function commitFaqImport(file, payload = {}) {
+  await delay()
+  requireFaqWrite()
+
+  const lists = { new: payload.new ?? [], changed: payload.changed ?? [] }
+  const errors = {}
+  for (const [key, list] of Object.entries(lists)) {
+    if (!Array.isArray(list) || !list.every((n) => Number.isInteger(n) && n >= 1)) {
+      errors[key] = ['Nomor baris harus berupa angka.']
+    } else if (new Set(list).size !== list.length) errors[key] = ['Nomor baris tidak boleh ganda.']
+    else if (list.length > MAX_ROWS) errors[key] = ['Terlalu banyak baris dipilih.']
+  }
+  if (Object.keys(errors).length) throw new ApiError('Data tidak valid.', 422, errors)
+  if (!lists.new.length && !lists.changed.length) {
+    throw new ApiError('Belum ada baris yang dipilih.', 422)
+  }
+
+  // Dianalisis ulang terhadap keadaan SAAT INI, lalu hanya baris yang statusnya masih sama yang ditulis.
+  const { records } = await readFaqCsv(file)
+  const products = allProducts()
+  const rows = analyzeFaqRows(records, products, faqs)
+  const plan = planFaqImport(rows, lists.new, lists.changed, products)
+
+  const now = new Date().toISOString()
+  const updates = new Map(plan.updates.map((u) => [u.id, u]))
+  let nextId = Math.max(0, ...faqs.map((f) => f.id)) + 1
+  const added = plan.inserts.map((insert) => ({ id: nextId++, ...insert, updated_at: now }))
+  faqs = [
+    ...faqs.map((f) =>
+      updates.has(f.id)
+        ? {
+            ...f,
+            question: updates.get(f.id).question,
+            answer: updates.get(f.id).answer,
+            updated_at: now,
+          }
+        : f,
+    ),
+    ...added,
+  ]
+  saveFaqs(faqs)
+
+  return { created: added.length, updated: plan.updates.length, skipped: plan.skipped }
+}
+
 function requireSellingWrite() {
   if (!currentUser().permissions.write_selling) {
     throw new ApiError('Role Anda tidak boleh mengubah upselling dan cross selling.', 403)
@@ -596,6 +963,7 @@ export function resetMock() {
     localStorage.removeItem(FAQ_KEY)
     localStorage.removeItem(PRODUCT_KEY)
     localStorage.removeItem(SELLING_KEY)
+    localStorage.removeItem(NAME_KEY)
   } catch {
     /* abaikan */
   }
@@ -604,6 +972,9 @@ export function resetMock() {
   documents = structuredClone(MOCK_DOCUMENTS)
   uploads.clear()
   extraProducts = []
+  nameOverrides = {}
+  imports = new Map()
+  nextImportId = 1
   selling = structuredClone(MOCK_SELLING)
   accounts = structuredClone(MOCK_ACCOUNTS)
 }

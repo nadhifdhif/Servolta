@@ -2,10 +2,12 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import AccountView from '../views/AccountView.vue'
 import DatasheetView from '../views/DatasheetView.vue'
+import FaqImportView from '../views/FaqImportView.vue'
 import FaqNewView from '../views/FaqNewView.vue'
 import HomeView from '../views/HomeView.vue'
 import LoginView from '../views/LoginView.vue'
 import SearchView from '../views/SearchView.vue'
+import SkuImportView from '../views/SkuImportView.vue'
 import SkuNewView from '../views/SkuNewView.vue'
 import SnippetsView from '../views/SnippetsView.vue'
 import UsersView from '../views/UsersView.vue'
@@ -32,9 +34,21 @@ const router = createRouter({
       meta: { requiresAuth: true, perm: 'write_faq' },
     },
     {
+      path: '/faq/impor',
+      name: 'faq-import',
+      component: FaqImportView,
+      meta: { requiresAuth: true, perm: 'write_faq' },
+    },
+    {
       path: '/sku/baru',
       name: 'sku-new',
       component: SkuNewView,
+      meta: { requiresAuth: true, perm: 'write_products' },
+    },
+    {
+      path: '/sku/impor',
+      name: 'sku-import',
+      component: SkuImportView,
       meta: { requiresAuth: true, perm: 'write_products' },
     },
     {

@@ -56,6 +56,13 @@ async function save(payload) {
       <Icon name="info" :size="16" /> {{ error }}
     </p>
 
+    <p class="muted small">
+      Punya banyak FAQ di Excel?
+      <RouterLink :to="{ name: 'faq-import' }" class="link-btn"
+        >Impor dari Excel atau CSV</RouterLink
+      >
+    </p>
+
     <div v-if="!selected && !loading" class="empty-state">
       <p><strong>Belum ada produk dipilih</strong></p>
       <p class="muted">Pilih produk dulu supaya FAQ-nya masuk ke tempat yang benar.</p>

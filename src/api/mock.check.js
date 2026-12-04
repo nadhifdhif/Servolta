@@ -513,3 +513,602 @@ test('akun sendiri: ubah nama dan keluar dari semua perangkat', async () => {
   await rejects(mock.updateProfile({ name: ' ' }), 422)
   await mock.logoutAll()
 })
+
+// ---------------------------------------------------------------- impor SKU
+// Mencerminkan tes Feature backend (SkuImportTest): alur dan pesan yang sama.
+
+const csvFile = (text, name = 'master.csv') => new File([text], name, { type: 'text/csv' })
+
+async function sampleCsv() {
+  const first = (await mock.listProducts())[0]
+  return {
+    first,
+    text: [
+      'SKU;Nama Produk',
+      `${first.sku};${first.name}`, // baris 2: sama
+      `${(await mock.listProducts())[1].sku};Nama baru dari berkas`, // baris 3: berubah
+      'IMP-0001;Produk impor satu', // baris 4: baru
+      'IMP-0002;Produk impor dua', // baris 5: baru
+      'BAD SKU;SKU ada spasi', // baris 6: bermasalah
+      'IMP-0005;', // baris 7: bermasalah (nama kosong)
+      'imp-0001;Produk impor satu', // baris 8: duplikat persis -> sama
+    ].join('\n'),
+  }
+}
+
+test('impor SKU: intern tidak boleh memakai endpoint impor, role lain boleh', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await sampleCsv()
+  const batch = await mock.importSku(csvFile(text))
+
+  await loginAs('INTERN01')
+  await rejects(mock.importSku(csvFile(text)), 403)
+  await rejects(mock.getImport(batch.id), 403)
+  await rejects(mock.listImportRows(batch.id), 403)
+  await rejects(mock.selectImportRows(batch.id, { selected: true, status: 'all' }), 403)
+  await rejects(mock.commitImport(batch.id), 403)
+  await rejects(mock.discardImport(batch.id), 403)
+
+  for (const code of ['SPV01', 'ADMIN01']) {
+    await loginAs(code)
+    assert.equal((await mock.importSku(csvFile(text))).status, 'preview', code)
+  }
+})
+
+test('impor SKU: hanya pemilik dan Admin yang bisa melihat impor', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await sampleCsv()
+  const batch = await mock.importSku(csvFile(text))
+
+  await loginAs('SPV01')
+  await rejects(mock.getImport(batch.id), 403)
+  await rejects(mock.commitImport(batch.id), 403)
+  await loginAs('ADMIN01')
+  assert.equal((await mock.getImport(batch.id)).id, batch.id)
+  await rejects(mock.getImport(99999), 404)
+})
+
+test('impor SKU: pratinjau, hitungan, dan pilihan bawaan', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await sampleCsv()
+  const productsBefore = (await mock.listProducts()).length
+
+  const batch = await mock.importSku(csvFile(text, 'SKU master.csv'))
+  assert.equal(batch.kind, 'sku')
+  assert.equal(batch.filename, 'SKU master.csv')
+  assert.equal(batch.status, 'preview')
+  assert.equal(batch.expired, false)
+  assert.equal(batch.total_rows, 7)
+  assert.deepEqual(batch.counts, { new: 2, same: 2, changed: 1, problem: 2 })
+  assert.deepEqual(batch.selected, { new: 2, changed: 0 })
+  assert.equal(batch.warnings, 0)
+  assert.equal(batch.result, null)
+  assert.equal((await mock.listProducts()).length, productsBefore, 'unggah tidak menyentuh produk')
+
+  const { data } = await mock.listImportRows(batch.id, { per_page: 100 })
+  assert.deepEqual(
+    data.map((r) => [r.line, r.status]),
+    [
+      [2, 'same'],
+      [3, 'changed'],
+      [4, 'new'],
+      [5, 'new'],
+      [6, 'problem'],
+      [7, 'problem'],
+      [8, 'same'],
+    ],
+  )
+  assert.equal(data[1].selected, false, 'perubahan nama tidak dipilih otomatis')
+  assert.ok(data[1].existing_name)
+  assert.equal(data[2].selected, true)
+  assert.match(data[6].message, /baris 4/)
+  assert.deepEqual(Object.keys(data[0]).sort(), [
+    'existing_name',
+    'id',
+    'line',
+    'message',
+    'name',
+    'selected',
+    'sku',
+    'status',
+    'warning',
+  ])
+})
+
+test('impor SKU: baris berhalaman, disaring, dan dicari', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const lines = ['SKU,Nama Produk']
+  for (let i = 1; i <= 25; i++) {
+    lines.push(
+      `P-${String(i).padStart(3, '0')},${i === 7 ? 'Diskon 100% asli_ori' : `Produk ${i}`}`,
+    )
+  }
+  const batch = await mock.importSku(csvFile(lines.join('\n')))
+
+  const page1 = await mock.listImportRows(batch.id, { per_page: 10 })
+  assert.deepEqual(page1.meta, { current_page: 1, last_page: 3, per_page: 10, total: 25 })
+  assert.deepEqual(
+    page1.data.map((r) => r.line),
+    [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+  )
+  assert.equal((await mock.listImportRows(batch.id, { per_page: 10, page: 3 })).data.length, 5)
+  assert.equal((await mock.listImportRows(batch.id)).meta.per_page, 50)
+  assert.equal((await mock.listImportRows(batch.id, { status: 'problem' })).data.length, 0)
+
+  const q = async (text) => (await mock.listImportRows(batch.id, { q: text, per_page: 100 })).data
+  assert.deepEqual(
+    (await q('p-013')).map((r) => r.sku),
+    ['P-013'],
+  )
+  assert.equal((await q('PRODUK')).length, 24)
+  assert.equal((await q('100%')).length, 1)
+  assert.equal((await q('a_li')).length, 0, '_ adalah huruf biasa')
+  assert.equal((await q('%')).length, 1)
+
+  await rejects(mock.listImportRows(batch.id, { status: 'aneh' }), 422)
+  await rejects(mock.listImportRows(batch.id, { per_page: 5 }), 422)
+  await rejects(mock.listImportRows(batch.id, { per_page: 201 }), 422)
+  for (const size of [10, 25, 50, 100, 200]) {
+    assert.equal((await mock.listImportRows(batch.id, { per_page: size })).meta.per_page, size)
+  }
+  await rejects(mock.listImportRows(batch.id, { page: 0 }), 422)
+})
+
+test('impor SKU: pilihan per status dan per id; baris sama/bermasalah tak bisa dipilih', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await sampleCsv()
+  const batch = await mock.importSku(csvFile(text))
+  const rowAt = async (line) =>
+    (await mock.listImportRows(batch.id, { per_page: 100 })).data.find((r) => r.line === line)
+
+  assert.deepEqual(
+    (await mock.selectImportRows(batch.id, { selected: false, status: 'new' })).selected,
+    { new: 0, changed: 0 },
+  )
+  assert.deepEqual(
+    (await mock.selectImportRows(batch.id, { selected: true, status: 'changed' })).selected,
+    { new: 0, changed: 1 },
+  )
+  assert.deepEqual(
+    (await mock.selectImportRows(batch.id, { selected: true, status: 'all' })).selected,
+    { new: 2, changed: 1 },
+  )
+  const four = await rowAt(4)
+  assert.deepEqual(
+    (await mock.selectImportRows(batch.id, { selected: false, ids: [four.id] })).selected,
+    { new: 1, changed: 1 },
+  )
+
+  const blocked = [
+    (await rowAt(2)).id,
+    (await rowAt(6)).id,
+    (await rowAt(7)).id,
+    (await rowAt(8)).id,
+  ]
+  const after = await mock.selectImportRows(batch.id, { selected: true, ids: blocked })
+  assert.deepEqual(after.selected, { new: 1, changed: 1 })
+
+  await rejects(mock.selectImportRows(batch.id, {}), 422)
+  await rejects(mock.selectImportRows(batch.id, { selected: true }), 422)
+  await rejects(mock.selectImportRows(batch.id, { selected: true, status: 'same' }), 422)
+  await rejects(mock.selectImportRows(batch.id, { selected: true, ids: [] }), 422)
+})
+
+test('impor SKU: simpan membuat produk baru dan memperbarui hanya nama yang dipilih', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await sampleCsv()
+  const products = await mock.listProducts()
+  const batch = await mock.importSku(csvFile(text))
+
+  const done = await mock.commitImport(batch.id)
+  assert.equal(done.status, 'committed')
+  assert.deepEqual(done.result, { created: 2, updated: 0, skipped: 0 })
+  assert.ok(done.committed_at)
+
+  const after = await mock.listProducts()
+  assert.equal(after.length, products.length + 2)
+  assert.deepEqual(
+    after.filter((p) => p.sku.startsWith('IMP-')).map((p) => [p.sku, p.name]),
+    [
+      ['IMP-0001', 'Produk impor satu'],
+      ['IMP-0002', 'Produk impor dua'],
+    ],
+  )
+  assert.equal(after.find((p) => p.sku === products[1].sku).name, products[1].name, 'tidak dipilih')
+
+  // Impor kedua dengan nama yang dipilih: produk bawaan pun bisa diganti namanya.
+  const second = await mock.importSku(csvFile(text))
+  assert.equal(second.counts.changed, 1)
+  assert.equal(second.counts.same, 4, '1 sama + 2 baru yang sudah tersimpan + 1 duplikat')
+  await mock.selectImportRows(second.id, { selected: true, status: 'changed' })
+  assert.deepEqual((await mock.commitImport(second.id)).result, {
+    created: 0,
+    updated: 1,
+    skipped: 0,
+  })
+  assert.equal(
+    (await mock.listProducts()).find((p) => p.sku === products[1].sku).name,
+    'Nama baru dari berkas',
+  )
+})
+
+test('impor SKU: simpan butuh pilihan, dan tidak bisa dua kali', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await sampleCsv()
+  const batch = await mock.importSku(csvFile(text))
+
+  await mock.selectImportRows(batch.id, { selected: false, status: 'all' })
+  await assert.rejects(
+    mock.commitImport(batch.id),
+    (e) => e.status === 422 && e.message === 'Belum ada baris yang dipilih.',
+  )
+  await mock.selectImportRows(batch.id, { selected: true, status: 'new' })
+  await mock.commitImport(batch.id)
+
+  await assert.rejects(
+    mock.commitImport(batch.id),
+    (e) => e.status === 409 && e.message === 'Impor ini sudah disimpan.',
+  )
+  await rejects(mock.selectImportRows(batch.id, { selected: true, status: 'all' }), 409)
+  await assert.rejects(
+    mock.discardImport(batch.id),
+    (e) => e.status === 409 && e.message === 'Impor yang sudah disimpan tidak bisa dibatalkan.',
+  )
+})
+
+test('impor SKU: saat simpan, baris yang usang dilewati (data berubah sejak pratinjau)', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await sampleCsv()
+  const batch = await mock.importSku(csvFile(text))
+  await mock.selectImportRows(batch.id, { selected: true, status: 'changed' })
+
+  // Sejak pratinjau, IMP-0001 dibuat orang lain.
+  await mock.createProduct({ sku: 'IMP-0001', name: 'Dibuat orang lain', specs: [] })
+
+  const done = await mock.commitImport(batch.id)
+  assert.deepEqual(done.result, { created: 1, updated: 1, skipped: 1 })
+  const list = await mock.listProducts()
+  assert.equal(list.find((p) => p.sku === 'IMP-0001').name, 'Dibuat orang lain')
+  assert.equal(list.filter((p) => p.sku === 'IMP-0001').length, 1)
+})
+
+test('impor SKU: pratinjau kedaluwarsa tidak bisa diubah atau disimpan, tetapi bisa dibatalkan', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await sampleCsv()
+  const batch = await mock.importSku(csvFile(text))
+
+  const realNow = Date.now
+  Date.now = () => realNow() + 25 * 60 * 60 * 1000
+  try {
+    assert.equal((await mock.getImport(batch.id)).expired, true)
+    await assert.rejects(
+      mock.commitImport(batch.id),
+      (e) =>
+        e.status === 409 &&
+        e.message === 'Pratinjau sudah kedaluwarsa (lebih dari 24 jam). Unggah ulang berkasnya.',
+    )
+    await rejects(mock.selectImportRows(batch.id, { selected: true, status: 'all' }), 409)
+    assert.equal(await mock.discardImport(batch.id), null)
+  } finally {
+    Date.now = realNow
+  }
+})
+
+test('impor SKU: batalkan membuang pratinjau tanpa menyentuh produk', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await sampleCsv()
+  const before = (await mock.listProducts()).length
+  const batch = await mock.importSku(csvFile(text))
+
+  assert.equal(await mock.discardImport(batch.id), null)
+  assert.equal((await mock.listProducts()).length, before)
+  assert.equal((await mock.getImport(batch.id)).status, 'discarded')
+  assert.equal((await mock.listImportRows(batch.id)).data.length, 0)
+  await assert.rejects(
+    mock.commitImport(batch.id),
+    (e) => e.status === 409 && e.message === 'Impor ini sudah dibatalkan.',
+  )
+  await assert.rejects(
+    mock.discardImport(batch.id),
+    (e) => e.status === 409 && e.message === 'Impor ini sudah dibatalkan.',
+  )
+})
+
+test('impor SKU: berkas yang tidak layak ditolak dengan pesan pada kolom file', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const fileMessage = async (file) => {
+    try {
+      await mock.importSku(file)
+    } catch (e) {
+      assert.equal(e.status, 422)
+      return e.errors.file[0]
+    }
+    assert.fail('seharusnya ditolak')
+  }
+
+  assert.match(await fileMessage(null), /Pilih berkas/)
+  assert.equal(
+    await fileMessage(csvFile('x', 'daftar.pdf')),
+    'Format berkas harus .xlsx atau .csv.',
+  )
+  assert.match(await fileMessage(csvFile('', 'kosong.csv')), /kosong/)
+  assert.match(
+    await fileMessage(csvFile('x', 'master.xlsx')),
+    /Mode contoh hanya bisa membaca \.csv/,
+  )
+  assert.match(
+    await fileMessage(csvFile('Barang;Harga\nA;1\n')),
+    /Kolom SKU dan Nama Produk tidak ditemukan.*"Barang"/,
+  )
+  assert.equal(
+    await fileMessage(csvFile('SKU;Nama Produk\n')),
+    'Tidak ada baris data di bawah judul kolom.',
+  )
+
+  const many = ['SKU;Nama Produk', ...Array.from({ length: 5001 }, (_, i) => `S-${i};P ${i}`)].join(
+    '\n',
+  )
+  assert.equal(
+    await fileMessage(csvFile(many)),
+    'Berkas berisi 5.001 baris data; batas per impor 5.000 baris. Bagi menjadi beberapa berkas.',
+  )
+})
+
+test('impor SKU: berkas master ukuran penuh (2.569 baris) diimpor sekaligus', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const before = (await mock.listProducts()).length
+  const rows = ['SKU,Nama Produk']
+  for (let i = 1; i <= 2569; i++) rows.push(`SKU-${String(i).padStart(5, '0')},Produk nomor ${i}`)
+
+  const batch = await mock.importSku(csvFile(rows.join('\r\n')))
+  assert.equal(batch.total_rows, 2569)
+  assert.deepEqual(batch.counts, { new: 2569, same: 0, changed: 0, problem: 0 })
+  const last = await mock.listImportRows(batch.id, { status: 'new', per_page: 100, page: 26 })
+  assert.equal(last.data.length, 69)
+  assert.equal(last.meta.last_page, 26)
+
+  assert.deepEqual((await mock.commitImport(batch.id)).result, {
+    created: 2569,
+    updated: 0,
+    skipped: 0,
+  })
+  assert.equal((await mock.listProducts()).length, before + 2569)
+})
+
+// ---------------------------------------------------------------- impor FAQ
+// Mencerminkan tes Feature backend (FaqImportTest): tanpa penampung, berkas dianalisis ulang saat simpan.
+
+async function faqSample() {
+  const [a, b] = await mock.listProducts()
+  const [first] = await mock.listFaqs(a.id)
+  return {
+    a,
+    b,
+    first,
+    text: [
+      'SKU;NAME;QUESTION;ANSWER;CROSS;UP',
+      `${a.sku};x;${first.question};${first.answer};;`, // baris 2: sama
+      `${a.sku};x;Pertanyaan baru A?;Jawaban baru A.;;`, // baris 3: baru
+      `${b.sku};x;Pertanyaan baru B?;Jawaban baru B.;;`, // baris 4: baru
+      `XXX-9;x;Q?;A.;;`, // baris 5: bermasalah (SKU tidak terdaftar)
+      `${a.sku};x;Kosong?;;;`, // baris 6: bermasalah (jawaban kosong)
+      `${b.sku};x;Pertanyaan dobel?;Jawaban satu.;;`, // baris 7 dan 8: konflik
+      `${b.sku};x;Pertanyaan dobel?;Jawaban dua.;;`,
+    ].join('\n'),
+  }
+}
+
+test('impor FAQ: intern tidak boleh, role lain boleh', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await faqSample()
+
+  await loginAs('INTERN01')
+  await rejects(mock.previewFaqImport(csvFile(text)), 403)
+  await rejects(mock.commitFaqImport(csvFile(text), { new: [3], changed: [] }), 403)
+
+  for (const code of ['STAFF01', 'SPV01', 'ADMIN01']) {
+    await loginAs(code)
+    assert.equal((await mock.previewFaqImport(csvFile(text))).total_rows, 7, code)
+  }
+})
+
+test('impor FAQ: pratinjau menganalisis tanpa menulis apa pun', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { a, b, first, text } = await faqSample()
+  const before = [(await mock.listFaqs(a.id)).length, (await mock.listFaqs(b.id)).length]
+  const products = (await mock.listProducts()).length
+
+  const preview = await mock.previewFaqImport(csvFile(text, 'FAQ master.csv'))
+
+  assert.equal(preview.filename, 'FAQ master.csv')
+  assert.equal(preview.total_rows, 7)
+  assert.deepEqual(preview.counts, { new: 2, same: 1, changed: 0, problem: 4 })
+  assert.equal(preview.warnings, 0)
+  assert.deepEqual(preview.ignored_columns, ['NAME', 'CROSS', 'UP'])
+  assert.deepEqual(
+    preview.rows.map((r) => [r.line, r.status]),
+    [
+      [2, 'same'],
+      [3, 'new'],
+      [4, 'new'],
+      [5, 'problem'],
+      [6, 'problem'],
+      [7, 'problem'],
+      [8, 'problem'],
+    ],
+  )
+  assert.equal(preview.rows[0].existing_id, first.id)
+  assert.equal(preview.rows[1].selected, true)
+  assert.equal(
+    preview.rows[3].message,
+    'SKU tidak terdaftar. Tambahkan produknya dulu lewat Impor SKU.',
+  )
+  assert.match(preview.rows[5].message, /baris 7, 8 dengan jawaban berbeda/)
+
+  assert.deepEqual([(await mock.listFaqs(a.id)).length, (await mock.listFaqs(b.id)).length], before)
+  assert.equal((await mock.listProducts()).length, products)
+})
+
+test('impor FAQ: simpan hanya baris terpilih; produk tidak tersentuh', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { a, b, first, text } = await faqSample()
+  const products = await mock.listProducts()
+  const countA = (await mock.listFaqs(a.id)).length
+
+  const result = await mock.commitFaqImport(csvFile(text), { new: [3, 4], changed: [] })
+
+  assert.deepEqual(result, { created: 2, updated: 0, skipped: 0 })
+  const faqsA = await mock.listFaqs(a.id)
+  assert.equal(faqsA.length, countA + 1)
+  assert.equal(faqsA.at(-1).question, 'Pertanyaan baru A?')
+  assert.equal(faqsA.find((f) => f.id === first.id).answer, first.answer, 'FAQ lama tetap')
+  assert.equal((await mock.listFaqs(b.id)).at(-1).answer, 'Jawaban baru B.')
+  assert.deepEqual(await mock.listProducts(), products)
+})
+
+test('impor FAQ: jawaban yang berubah hanya diperbarui bila dipilih, pertanyaan ikut sesuai berkas', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { a, first } = await faqSample()
+  const text = `SKU,QUESTION,ANSWER\n${a.sku},"${first.question.toLowerCase()}","Jawaban yang diperbarui."\n`
+
+  const preview = await mock.previewFaqImport(csvFile(text))
+  assert.equal(preview.rows[0].status, 'changed')
+  assert.equal(preview.rows[0].selected, false)
+  assert.equal(preview.rows[0].existing_answer, first.answer)
+
+  assert.deepEqual(await mock.commitFaqImport(csvFile(text), { new: [], changed: [2] }), {
+    created: 0,
+    updated: 1,
+    skipped: 0,
+  })
+  const updated = (await mock.listFaqs(a.id)).find((f) => f.id === first.id)
+  assert.equal(updated.answer, 'Jawaban yang diperbarui.')
+  assert.equal(updated.question, first.question.toLowerCase())
+})
+
+test('impor FAQ: baris yang usang sejak pratinjau dilewati, bukan menimpa', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { a, text } = await faqSample()
+
+  // Sejak pratinjau: orang lain membuat "Pertanyaan baru A?" untuk produk A dengan jawaban lain.
+  await mock.createFaq(a.id, { question: 'Pertanyaan baru A?', answer: 'Jawaban orang lain.' })
+
+  const result = await mock.commitFaqImport(csvFile(text), { new: [3, 4], changed: [] })
+
+  assert.deepEqual(result, { created: 1, updated: 0, skipped: 1 })
+  const same = (await mock.listFaqs(a.id)).filter((f) => f.question === 'Pertanyaan baru A?')
+  assert.equal(same.length, 1)
+  assert.equal(same[0].answer, 'Jawaban orang lain.')
+})
+
+test('impor FAQ: baris sama/bermasalah/tidak ada diabaikan walau dikirim; simpan dua kali tidak menggandakan', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { a, text } = await faqSample()
+  const count = (await mock.listFaqs(a.id)).length
+
+  assert.deepEqual(
+    await mock.commitFaqImport(csvFile(text), { new: [2, 5, 6, 7, 8, 999], changed: [3] }),
+    {
+      created: 0,
+      updated: 0,
+      skipped: 7,
+    },
+  )
+  assert.equal((await mock.listFaqs(a.id)).length, count)
+
+  assert.equal((await mock.commitFaqImport(csvFile(text), { new: [3, 4], changed: [] })).created, 2)
+  assert.deepEqual(await mock.commitFaqImport(csvFile(text), { new: [3, 4], changed: [] }), {
+    created: 0,
+    updated: 0,
+    skipped: 2,
+  })
+  assert.equal((await mock.listFaqs(a.id)).length, count + 1)
+})
+
+test('impor FAQ: simpan butuh pilihan dan nomor baris yang sah', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const { text } = await faqSample()
+
+  await assert.rejects(
+    mock.commitFaqImport(csvFile(text), { new: [], changed: [] }),
+    (e) => e.status === 422 && e.message === 'Belum ada baris yang dipilih.',
+  )
+  await assert.rejects(mock.commitFaqImport(csvFile(text)), (e) => e.status === 422)
+  for (const bad of [{ new: ['a'] }, { new: [0] }, { new: [3, 3] }, { changed: [1.5] }]) {
+    await rejects(mock.commitFaqImport(csvFile(text), bad), 422)
+  }
+})
+
+test('impor FAQ: berkas yang tidak layak ditolak dengan pesan pada kolom file', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const fileMessage = async (file) => {
+    try {
+      await mock.previewFaqImport(file)
+    } catch (e) {
+      assert.equal(e.status, 422)
+      return e.errors.file[0]
+    }
+    assert.fail('seharusnya ditolak')
+  }
+
+  assert.equal(await fileMessage(csvFile('x', 'faq.pdf')), 'Format berkas harus .xlsx atau .csv.')
+  assert.match(await fileMessage(csvFile('x', 'faq.xlsx')), /Mode contoh hanya bisa membaca \.csv/)
+  assert.match(
+    await fileMessage(csvFile('SKU;QUESTION\nA;B\n')),
+    /"Jawaban" \(ANSWER\) tidak ditemukan/,
+  )
+  assert.equal(
+    await fileMessage(csvFile('SKU;QUESTION;ANSWER\n')),
+    'Tidak ada baris data di bawah judul kolom.',
+  )
+})
+
+test('impor FAQ: 2.000 FAQ diproses sekaligus', async () => {
+  mock.resetMock()
+  await loginAs('STAFF01')
+  const [a] = await mock.listProducts()
+  const answer = 'Jawaban panjang untuk contoh pengujian skala. '.repeat(9)
+  const lines = ['SKU;QUESTION;ANSWER']
+  for (let n = 0; n < 2000; n++) lines.push(`${a.sku};Pertanyaan nomor ${n}?;${answer}${n}`)
+  const before = (await mock.listFaqs(a.id)).length
+
+  const preview = await mock.previewFaqImport(csvFile(lines.join('\r\n')))
+  assert.deepEqual(preview.counts, { new: 2000, same: 0, changed: 0, problem: 0 })
+
+  const picked = preview.rows.map((r) => r.line)
+  assert.deepEqual(
+    await mock.commitFaqImport(csvFile(lines.join('\r\n')), { new: picked, changed: [] }),
+    {
+      created: 2000,
+      updated: 0,
+      skipped: 0,
+    },
+  )
+  assert.equal((await mock.listFaqs(a.id)).length, before + 2000)
+  assert.deepEqual((await mock.previewFaqImport(csvFile(lines.join('\r\n')))).counts, {
+    new: 0,
+    same: 2000,
+    changed: 0,
+    problem: 0,
+  })
+})
