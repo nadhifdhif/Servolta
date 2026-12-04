@@ -10,4 +10,9 @@ return [
 
     // Tolak sandi yang pernah bocor. Butuh koneksi internet dari server; aktifkan di produksi.
     'check_breached_passwords' => (bool) env('PASSWORD_CHECK_BREACHED', false),
+
+    // Impor SKU dari Excel/CSV.
+    'import_max_rows' => (int) env('IMPORT_MAX_ROWS', 5000), // baris data per berkas
+    'import_max_kb' => (int) env('IMPORT_MAX_KB', 5120), // ukuran berkas
+    'import_preview_hours' => (int) env('IMPORT_PREVIEW_HOURS', 24), // pratinjau yang lebih lama harus diunggah ulang
 ];
