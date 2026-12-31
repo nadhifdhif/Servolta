@@ -5,7 +5,7 @@ Kesalahan validasi: `422 { "message": "...", "errors": { "kolom": ["pesan"] } }`
 
 | Method | Endpoint | Keterangan | Akses |
 | --- | --- | --- | --- |
-| POST | `/api/login` | Masuk dengan `code` + `password`, mengembalikan token | Publik (5x/menit per kode+IP) |
+| POST | `/api/login` | Masuk dengan `code` + `password`. `200 {token, token_type, expires_at, user}`; token berlaku **10 jam** (`AUTH_TOKEN_HOURS`) sejak masuk, lalu API membalas `401` | Publik (5x/menit per kode+IP) |
 | POST | `/api/logout` | Keluar | Login |
 | GET | `/api/me` | Pengguna saat ini + `permissions` | Login |
 | PUT | `/api/me` | Ubah nama sendiri | Login |
@@ -32,8 +32,8 @@ Kesalahan validasi: `422 { "message": "...", "errors": { "kolom": ["pesan"] } }`
 | GET | `/api/products/{id}/faqs` | FAQ produk | Login |
 | POST | `/api/products/{id}/faqs` | Tambah FAQ (`question`, `answer`) | `write_faq` |
 | PUT | `/api/faqs/{id}` | Ubah FAQ | `write_faq` |
-| POST | `/api/faq-imports/preview` | Impor FAQ dari `.xlsx`/`.csv` (multipart `file`): membaca dan menganalisis, **tanpa menulis apa pun**. `200 {data: {filename, total_rows, counts, warnings, ignored_columns, rows}}` | `write_faq` |
-| POST | `/api/faq-imports/commit` | Simpan impor FAQ: berkas yang SAMA lagi + nomor baris terpilih (`new[]`, `changed[]`); dianalisis ulang terhadap database saat ini. `200 {data: {result: {created, updated, skipped}}}` | `write_faq` |
+| POST | `/api/faq-imports/preview` | Impor FAQ dari `.xlsx`/`.csv` (multipart `file`): membaca dan menganalisis, **tanpa menulis apa pun**. `200 {data: {filename, total_rows, counts, warnings, ignored_columns, has_suggestion_columns, rows, suggestion_counts, suggestion_warnings, suggestions}}` (`suggestions` = saran dari kolom CROSS/UP) | `write_faq` |
+| POST | `/api/faq-imports/commit` | Simpan impor FAQ: berkas yang SAMA lagi + nomor baris terpilih (`new[]`, `changed[]`) dan kunci saran terpilih (`suggestions[]`, bentuk `baris:cross:urutan` / `baris:upsell:urutan`); dianalisis ulang terhadap database saat ini. `200 {data: {result: {created, updated, skipped, suggestions_created, suggestions_skipped}}}` | `write_faq` (+ `write_selling` bila `suggestions[]` terisi) |
 | DELETE | `/api/faqs/{id}` | Hapus FAQ (204) | `write_faq` |
 | GET | `/api/products/{id}/selling` | Saran upselling & cross selling produk, lengkap dengan `target {id, sku, name}` | Login |
 | POST | `/api/products/{id}/selling` | Tambah saran: `type` (`upsell`/`cross`), `target_id`, `pitch` (maks. 1000) | `write_selling` |

@@ -35,6 +35,12 @@ class FaqImportController extends Controller
     public function commit(FaqImportCommitRequest $request): JsonResponse
     {
         $file = $request->file('file');
+        $suggestions = (array) $request->input('suggestions', []);
+
+        // Saran upselling/cross selling punya izin sendiri (write_selling), terpisah dari FAQ.
+        if ($suggestions !== [] && ! ($request->user()?->role?->canWriteSelling() ?? false)) {
+            abort(403, 'Role Anda tidak boleh mengubah upselling dan cross selling.');
+        }
 
         try {
             $result = $this->service->commit(
@@ -42,6 +48,7 @@ class FaqImportController extends Controller
                 $file->getClientOriginalName(),
                 (array) $request->input('new', []),
                 (array) $request->input('changed', []),
+                $suggestions,
             );
         } catch (SpreadsheetException $e) {
             throw ValidationException::withMessages(['file' => [$e->getMessage()]]);

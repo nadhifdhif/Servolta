@@ -62,15 +62,54 @@ class AuthHardeningTest extends TestCase
         $this->assertSame($a, $b);
     }
 
+    public function test_token_lifetime_is_ten_hours_by_default(): void
+    {
+        $this->user();
+
+        $response = $this->login()->assertOk();
+
+        $expires = PersonalAccessToken::query()->latest('id')->firstOrFail()->expires_at;
+        $this->assertTrue($expires->between(now()->addHours(10)->subMinute(), now()->addHours(10)->addMinute()));
+        // Frontend memakai waktu ini untuk mengembalikan pengguna ke halaman login saat sesi habis.
+        $this->assertEqualsWithDelta($expires->getTimestamp(), strtotime($response->json('expires_at')), 1);
+    }
+
     public function test_token_lifetime_comes_from_config(): void
     {
         $this->user();
-        config(['servolta.token_days' => 2]);
+        config(['servolta.token_hours' => 2]);
 
         $this->login()->assertOk();
 
         $expires = PersonalAccessToken::query()->latest('id')->firstOrFail()->expires_at;
-        $this->assertTrue($expires->between(now()->addDays(2)->subMinute(), now()->addDays(2)->addMinute()));
+        $this->assertTrue($expires->between(now()->addHours(2)->subMinute(), now()->addHours(2)->addMinute()));
+    }
+
+    public function test_a_token_stops_working_after_ten_hours_even_if_it_is_used_all_day(): void
+    {
+        $this->user();
+        $plain = $this->login()->assertOk()->json('token');
+
+        $this->travel(9)->hours();
+        $this->app['auth']->forgetGuards();
+        $this->withToken($plain)->getJson('/api/me')->assertOk(); // dipakai pada jam ke-9: tidak memperpanjang
+
+        $this->travel(61)->minutes(); // total 10 jam 1 menit sejak masuk
+        $this->app['auth']->forgetGuards();
+        $this->withToken($plain)->getJson('/api/me')->assertUnauthorized();
+    }
+
+    public function test_a_token_without_expiry_date_is_still_cut_off_after_ten_hours(): void
+    {
+        // Token lama / dibuat di luar alur login: tanpa expires_at. Batas global Sanctum yang menolaknya.
+        $plain = $this->user()->createToken('lama')->plainTextToken;
+
+        $this->withToken($plain)->getJson('/api/me')->assertOk();
+
+        $this->travel(10)->hours();
+        $this->travel(2)->minutes();
+        $this->app['auth']->forgetGuards();
+        $this->withToken($plain)->getJson('/api/me')->assertUnauthorized();
     }
 
     public function test_an_expired_token_is_rejected(): void

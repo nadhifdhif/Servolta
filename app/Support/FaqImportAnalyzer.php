@@ -6,6 +6,12 @@ namespace App\Support;
  * Logika murni impor FAQ (tanpa database): mengenali judul kolom, membersihkan teks, dan menentukan status
  * tiap baris terhadap produk dan FAQ yang sudah ada. Aturan panjang sama dengan FaqRequest (pertanyaan 500,
  * jawaban 5.000 karakter) dan dicerminkan di frontend (src/lib/faqImport.js) untuk mode contoh.
+ *
+ * Kolom CROSS dan UP (opsional) berisi SKU produk tujuan saran cross selling dan upselling untuk produk di
+ * kolom SKU baris itu. Satu sel boleh memuat beberapa SKU (dipisah koma, titik koma, garis tegak, atau baris
+ * baru). Saran dianalisis TERPISAH dari FAQ (analyzeSuggestions): baris yang FAQ-nya bermasalah tetap boleh
+ * membawa sarannya, dan baris yang hanya berisi saran (tanpa pertanyaan dan jawaban) tidak dianggap salah.
+ * Kolom NAME diabaikan; SUGGEST NAME hanya dipakai untuk memperingatkan bila namanya beda dari produk tujuan.
  */
 final class FaqImportAnalyzer
 {
@@ -19,7 +25,16 @@ final class FaqImportAnalyzer
 
     private const ANSWER_HEADERS = ['answer', 'jawaban', 'jawab'];
 
+    private const CROSS_HEADERS = ['cross', 'crosssell', 'crossselling', 'crosssale'];
+
+    private const UP_HEADERS = ['up', 'upsell', 'upselling', 'upsale'];
+
+    private const SUGGEST_NAME_HEADERS = ['suggestname', 'suggestedname', 'suggestionname', 'namasaran'];
+
     private const HEADER_SEARCH_ROWS = 20;
+
+    /** Jumlah SKU tujuan maksimal dalam satu sel CROSS/UP. */
+    public const TARGETS_MAX = 20;
 
     // ------------------------------------------------------------ pembersihan
 
@@ -60,11 +75,12 @@ final class FaqImportAnalyzer
     // ------------------------------------------------------------ judul kolom
 
     /**
-     * Mencari baris judul dan kolom SKU, pertanyaan, dan jawaban. Kolom lain (NAME, CROSS, UP, ...) dilaporkan
-     * sebagai `ignored` supaya pengguna tahu apa yang tidak ikut diimpor.
+     * Mencari baris judul dan kolom SKU, pertanyaan, dan jawaban (wajib), serta CROSS, UP, dan SUGGEST NAME
+     * (opsional; null bila tidak ada). Kolom lain (mis. NAME) dilaporkan sebagai `ignored` supaya pengguna
+     * tahu apa yang tidak ikut diimpor.
      *
      * @param  array<int, array<int, string>>  $rows
-     * @return array{header: int, sku: int, question: int, answer: int, ignored: list<string>}
+     * @return array{header: int, sku: int, question: int, answer: int, cross: int|null, up: int|null, suggest_name: int|null, ignored: list<string>}
      *
      * @throws SpreadsheetException
      */
@@ -79,6 +95,7 @@ final class FaqImportAnalyzer
             }
 
             $found = ['sku' => null, 'question' => null, 'answer' => null];
+            $optional = ['cross' => null, 'up' => null, 'suggest_name' => null];
             foreach ($cells as $col => $text) {
                 $key = preg_replace('/[^a-z0-9]/', '', mb_strtolower(SkuImportAnalyzer::cleanText($text))) ?? '';
                 if ($found['sku'] === null && in_array($key, self::SKU_HEADERS, true)) {
@@ -87,12 +104,18 @@ final class FaqImportAnalyzer
                     $found['question'] = $col;
                 } elseif ($found['answer'] === null && in_array($key, self::ANSWER_HEADERS, true)) {
                     $found['answer'] = $col;
+                } elseif ($optional['cross'] === null && in_array($key, self::CROSS_HEADERS, true)) {
+                    $optional['cross'] = $col;
+                } elseif ($optional['up'] === null && in_array($key, self::UP_HEADERS, true)) {
+                    $optional['up'] = $col;
+                } elseif ($optional['suggest_name'] === null && in_array($key, self::SUGGEST_NAME_HEADERS, true)) {
+                    $optional['suggest_name'] = $col;
                 }
             }
 
             $hits = count(array_filter($found, fn ($c) => $c !== null));
             if ($hits === 3) {
-                $used = array_values($found);
+                $used = array_values(array_filter([...array_values($found), ...array_values($optional)], fn ($c) => $c !== null));
                 $ignored = [];
                 foreach ($cells as $col => $text) {
                     $clean = SkuImportAnalyzer::cleanText($text);
@@ -101,7 +124,16 @@ final class FaqImportAnalyzer
                     }
                 }
 
-                return ['header' => (int) $number, 'sku' => $found['sku'], 'question' => $found['question'], 'answer' => $found['answer'], 'ignored' => $ignored];
+                return [
+                    'header' => (int) $number,
+                    'sku' => $found['sku'],
+                    'question' => $found['question'],
+                    'answer' => $found['answer'],
+                    'cross' => $optional['cross'],
+                    'up' => $optional['up'],
+                    'suggest_name' => $optional['suggest_name'],
+                    'ignored' => $ignored,
+                ];
             }
             if ($best === null || $hits > $best['hits']) {
                 $best = ['hits' => $hits, 'found' => $found, 'cells' => $cells];
@@ -122,11 +154,11 @@ final class FaqImportAnalyzer
     }
 
     /**
-     * Baris data di bawah judul; baris yang SKU, pertanyaan, dan jawabannya kosong semua dilewati.
+     * Baris data di bawah judul; baris yang SKU, pertanyaan, jawaban, CROSS, dan UP-nya kosong semua dilewati.
      *
      * @param  array<int, array<int, string>>  $rows
-     * @param  array{header: int, sku: int, question: int, answer: int}  $columns
-     * @return list<array{line: int, sku: string, question: string, answer: string}>
+     * @param  array{header: int, sku: int, question: int, answer: int, cross?: int|null, up?: int|null, suggest_name?: int|null}  $columns
+     * @return list<array{line: int, sku: string, question: string, answer: string, cross: list<string>, up: list<string>, suggest_name: string}>
      */
     public static function extractRecords(array $rows, array $columns): array
     {
@@ -138,13 +170,52 @@ final class FaqImportAnalyzer
             $sku = SkuImportAnalyzer::cleanSku($cells[$columns['sku']] ?? '');
             $question = self::cleanQuestion($cells[$columns['question']] ?? '');
             $answer = self::cleanAnswer($cells[$columns['answer']] ?? '');
-            if ($sku === '' && $question === '' && $answer === '') {
+            $cross = isset($columns['cross']) ? self::splitSkus($cells[$columns['cross']] ?? '') : [];
+            $up = isset($columns['up']) ? self::splitSkus($cells[$columns['up']] ?? '') : [];
+            $suggestName = isset($columns['suggest_name'])
+                ? mb_substr(SkuImportAnalyzer::cleanText($cells[$columns['suggest_name']] ?? ''), 0, 300)
+                : '';
+            if ($sku === '' && $question === '' && $answer === '' && $cross === [] && $up === []) {
                 continue;
             }
-            $records[] = ['line' => (int) $number, 'sku' => $sku, 'question' => $question, 'answer' => $answer];
+            $records[] = [
+                'line' => (int) $number,
+                'sku' => $sku,
+                'question' => $question,
+                'answer' => $answer,
+                'cross' => $cross,
+                'up' => $up,
+                'suggest_name' => $suggestName,
+            ];
         }
 
         return $records;
+    }
+
+    /**
+     * Isi sel CROSS/UP menjadi daftar SKU: dipisah koma, titik koma, garis tegak, atau baris baru; huruf
+     * besar; kosong dan kembar dibuang (urutan tetap).
+     *
+     * @return list<string>
+     */
+    public static function splitSkus(string $cell): array
+    {
+        $out = [];
+        foreach (preg_split('/[,;|\n\r]+/u', $cell) ?: [] as $part) {
+            $sku = SkuImportAnalyzer::cleanSku($part);
+            if ($sku !== '') {
+                $out[$sku] = true;
+            }
+        }
+
+        return array_map('strval', array_keys($out));
+    }
+
+    /** Baris yang hanya memuat saran (tanpa pertanyaan dan jawaban): tidak menghasilkan baris FAQ. */
+    private static function isSuggestionOnly(array $record): bool
+    {
+        return $record['question'] === '' && $record['answer'] === ''
+            && (($record['cross'] ?? []) !== [] || ($record['up'] ?? []) !== []);
     }
 
     // ----------------------------------------------------------------- analisis
@@ -159,6 +230,9 @@ final class FaqImportAnalyzer
      */
     public static function analyze(array $records, array $products, array $faqs): array
     {
+        // Baris yang hanya berisi saran (CROSS/UP) bukan FAQ yang rusak: dibahas oleh analyzeSuggestions().
+        $records = array_values(array_filter($records, fn (array $record) => ! self::isSuggestionOnly($record)));
+
         // 1) Pemeriksaan bentuk tiap baris + kunci.
         $checked = [];
         foreach ($records as $i => $record) {
@@ -267,6 +341,147 @@ final class FaqImportAnalyzer
         }
 
         return $results;
+    }
+
+    /**
+     * Status tiap saran upselling/cross selling dari kolom CROSS dan UP: satu entri per SKU tujuan.
+     *
+     * new     = belum ada untuk produk itu (siap disimpan, pesan dibuat otomatis dan bisa diubah nanti)
+     * same    = sudah ada di database atau kembar dalam berkas (dilewati; pesan yang sudah ditulis tidak ditimpa)
+     * problem = SKU produk atau tujuan tidak terdaftar, tujuan sama dengan produknya, atau sel terlalu banyak SKU
+     *
+     * @param  list<array<string, mixed>>  $records
+     * @param  array<string, array{id: int, name: string}>  $products  kunci = SKU huruf besar (produk asal DAN tujuan)
+     * @param  array<int, array<string, array<int, true>>>  $stored  saran tersimpan: [id produk][jenis][id tujuan] => true
+     * @return list<array{key: string, line: int, sku: string, product_name: string|null, type: string, target_sku: string, target_name: string|null, status: string, selected: bool, message: string|null, warning: string|null, pitch: string|null}>
+     */
+    public static function analyzeSuggestions(array $records, array $products, array $stored): array
+    {
+        $rows = [];
+        $seen = [];
+
+        foreach ($records as $record) {
+            $sku = (string) $record['sku'];
+            $source = $products[$sku] ?? null;
+            $inRecord = count($record['cross'] ?? []) + count($record['up'] ?? []);
+
+            foreach (['cross' => 'cross', 'up' => 'upsell'] as $field => $type) {
+                $targets = array_values($record[$field] ?? []);
+                if ($targets === []) {
+                    continue;
+                }
+
+                if (count($targets) > self::TARGETS_MAX) {
+                    $rows[] = self::suggestionRow($record, $source, $type, 1, $targets[0].' ...', null, 'problem',
+                        'Sel '.($field === 'cross' ? 'CROSS' : 'UP').' berisi '.count($targets).' SKU; maksimal '.self::TARGETS_MAX.' per sel.');
+
+                    continue;
+                }
+
+                foreach ($targets as $n => $targetSku) {
+                    $target = $products[$targetSku] ?? null;
+                    $dupKey = $sku.'|'.$type.'|'.$targetSku;
+
+                    if ($sku === '') {
+                        $rows[] = self::suggestionRow($record, $source, $type, $n + 1, $targetSku, $target, 'problem', 'SKU kosong.');
+                    } elseif ($source === null) {
+                        $rows[] = self::suggestionRow($record, $source, $type, $n + 1, $targetSku, $target, 'problem', 'SKU tidak terdaftar. Tambahkan produknya dulu lewat Impor SKU.');
+                    } elseif ($target === null) {
+                        $rows[] = self::suggestionRow($record, $source, $type, $n + 1, $targetSku, null, 'problem', 'SKU tujuan tidak terdaftar. Tambahkan produknya dulu lewat Impor SKU.');
+                    } elseif ($targetSku === $sku) {
+                        $rows[] = self::suggestionRow($record, $source, $type, $n + 1, $targetSku, $target, 'problem', 'SKU tujuan sama dengan produknya sendiri.');
+                    } elseif (isset($seen[$dupKey])) {
+                        $rows[] = self::suggestionRow($record, $source, $type, $n + 1, $targetSku, $target, 'same', 'Duplikat dalam berkas (sama dengan baris '.$seen[$dupKey].'), dilewati.');
+                    } elseif (isset($stored[$source['id']][$type][$target['id']])) {
+                        $seen[$dupKey] = $record['line'];
+                        $rows[] = self::suggestionRow($record, $source, $type, $n + 1, $targetSku, $target, 'same', 'Sudah ada di daftar saran produk ini.');
+                    } else {
+                        $seen[$dupKey] = $record['line'];
+                        $row = self::suggestionRow($record, $source, $type, $n + 1, $targetSku, $target, 'new', null);
+                        $row['selected'] = true;
+                        $row['pitch'] = self::defaultPitch($type, $targetSku, $target['name']);
+                        // SUGGEST NAME hanya bisa dicocokkan bila barisnya memuat tepat satu tujuan.
+                        $given = (string) ($record['suggest_name'] ?? '');
+                        if ($inRecord === 1 && $given !== '' && self::questionKey($given) !== self::questionKey($target['name'])) {
+                            $row['warning'] = mb_strimwidth('Nama di berkas ("'.mb_strimwidth($given, 0, 50, '…').'") berbeda dari nama produk tujuan yang terdaftar. Periksa SKU tujuannya.', 0, 250, '…');
+                        }
+                        $rows[] = $row;
+                    }
+                }
+            }
+        }
+
+        return $rows;
+    }
+
+    /** Pesan awal untuk saran hasil impor (cukup netral; staf bisa mengubahnya dari tab Upselling/Cross selling). */
+    public static function defaultPitch(string $type, string $sku, string $name): string
+    {
+        $label = $name.' ('.$sku.')';
+
+        return $type === 'upsell'
+            ? 'Kak, kalau ingin pilihan yang lebih tinggi, ada '.$label.'. Mau kami jelaskan perbedaannya?'
+            : 'Kak, produk ini bisa dipadukan dengan '.$label.'. Mau sekalian kami bantu tambahkan ke pesanan?';
+    }
+
+    /**
+     * @param  array<string, mixed>  $record
+     * @param  array{id: int, name: string}|null  $source
+     * @param  array{id: int, name: string}|null  $target
+     * @return array{key: string, line: int, sku: string, product_name: string|null, type: string, target_sku: string, target_name: string|null, status: string, selected: bool, message: string|null, warning: string|null, pitch: string|null}
+     */
+    private static function suggestionRow(array $record, ?array $source, string $type, int $position, string $targetSku, ?array $target, string $status, ?string $message): array
+    {
+        return [
+            'key' => $record['line'].':'.$type.':'.$position,
+            'line' => (int) $record['line'],
+            'sku' => mb_substr((string) $record['sku'], 0, 255),
+            'product_name' => $source['name'] ?? null,
+            'type' => $type,
+            'target_sku' => mb_substr($targetSku, 0, 255),
+            'target_name' => $target['name'] ?? null,
+            'status' => $status,
+            'selected' => false,
+            'message' => $message,
+            'warning' => null,
+            'pitch' => null,
+        ];
+    }
+
+    /**
+     * Rencana penulisan saran dari kunci yang dipilih pengguna. Seperti plan(): hanya saran yang SEKARANG
+     * masih berstatus "new" yang ditulis; sisanya dilewati.
+     *
+     * @param  list<array<string, mixed>>  $rows  hasil analyzeSuggestions() terhadap database saat ini
+     * @param  list<string>  $keys  kunci "baris:jenis:urutan" yang dipilih
+     * @param  array<string, array{id: int, name: string}>  $products
+     * @return array{inserts: list<array{product_id: int, target_id: int, type: string, pitch: string}>, skipped: int}
+     */
+    public static function planSuggestions(array $rows, array $keys, array $products): array
+    {
+        $byKey = [];
+        foreach ($rows as $row) {
+            $byKey[$row['key']] = $row;
+        }
+
+        $inserts = [];
+        $skipped = 0;
+        foreach (array_values(array_unique($keys)) as $key) {
+            $row = $byKey[$key] ?? null;
+            if ($row === null || $row['status'] !== 'new') {
+                $skipped++;
+
+                continue;
+            }
+            $inserts[] = [
+                'product_id' => $products[$row['sku']]['id'],
+                'target_id' => $products[$row['target_sku']]['id'],
+                'type' => $row['type'],
+                'pitch' => (string) $row['pitch'],
+            ];
+        }
+
+        return ['inserts' => $inserts, 'skipped' => $skipped];
     }
 
     /**

@@ -30,11 +30,19 @@ final class SpreadsheetReader
      */
     public static function read(string $path, string $extension, int $maxRows = 5050): array
     {
-        return match (strtolower($extension)) {
-            'xlsx' => self::readXlsx($path, $maxRows),
-            'csv', 'txt' => self::readCsv($path, $maxRows),
-            default => throw new SpreadsheetException('Format berkas tidak didukung. Gunakan .xlsx atau .csv.'),
-        };
+        $extension = strtolower($extension);
+        if (! in_array($extension, ['xlsx', 'csv', 'txt'], true)) {
+            throw new SpreadsheetException('Format berkas tidak didukung. Gunakan .xlsx atau .csv.');
+        }
+
+        // Lapis kedua setelah validasi unggahan: isi berkas harus sesuai jenisnya (bukan skrip/biner yang
+        // diganti nama), apa pun jalur yang memanggil pembaca ini.
+        $problem = UploadGuard::inspectContent($path, $extension === 'xlsx' ? 'xlsx' : 'csv');
+        if ($problem !== null) {
+            throw new SpreadsheetException($problem);
+        }
+
+        return $extension === 'xlsx' ? self::readXlsx($path, $maxRows) : self::readCsv($path, $maxRows);
     }
 
     // ------------------------------------------------------------------ xlsx

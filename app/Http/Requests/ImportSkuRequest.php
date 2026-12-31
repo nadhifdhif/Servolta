@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use Illuminate\Foundation\Http\FormRequest;
+use App\Support\UploadGuard;
 use Illuminate\Http\UploadedFile;
 
 class ImportSkuRequest extends FormRequest
@@ -14,8 +15,8 @@ class ImportSkuRequest extends FormRequest
     }
 
     /**
-     * Jenis berkas dinilai dari ekstensi lalu dari isinya (SpreadsheetReader): tebakan MIME untuk .xlsx
-     * sering salah (dianggap .zip), jadi aturan `mimes` sengaja tidak dipakai.
+     * Jenis berkas dinilai dari nama lalu dari isinya (UploadGuard, lalu SpreadsheetReader): tebakan MIME untuk
+     * .xlsx sering salah (dianggap .zip), jadi aturan `mimes` sengaja tidak dipakai.
      *
      * @return array<string, mixed>
      */
@@ -25,9 +26,15 @@ class ImportSkuRequest extends FormRequest
             'file' => [
                 'bail', 'required', 'file', 'max:'.$this->maxKb(),
                 function (string $attribute, mixed $value, \Closure $fail) {
-                    $extension = $value instanceof UploadedFile ? strtolower($value->getClientOriginalExtension()) : '';
-                    if (! in_array($extension, ['xlsx', 'csv'], true)) {
-                        $fail('Format berkas harus .xlsx atau .csv.');
+                    if (! $value instanceof UploadedFile) {
+                        $fail('Unggahan tidak valid.');
+
+                        return;
+                    }
+                    // Nama (ekstensi akhir xlsx/csv, tanpa ".php.csv" dsb.) lalu isi (zip asli / teks asli).
+                    $problem = UploadGuard::inspect((string) $value->getRealPath(), $value->getClientOriginalName());
+                    if ($problem !== null) {
+                        $fail($problem);
                     }
                 },
             ],

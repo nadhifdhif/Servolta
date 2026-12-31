@@ -20,6 +20,9 @@ class FaqImportCommitRequest extends ImportSkuRequest
             'new.*' => ['integer', 'min:1', 'distinct'],
             'changed' => ['nullable', 'array', 'max:'.$max],
             'changed.*' => ['integer', 'min:1', 'distinct'],
+            // Saran upselling/cross selling: kunci "baris:jenis:urutan", mis. "12:cross:1" atau "12:upsell:2".
+            'suggestions' => ['nullable', 'array', 'max:'.($max * 4)],
+            'suggestions.*' => ['string', 'regex:/^\d{1,7}:(cross|upsell):\d{1,3}$/', 'distinct'],
         ];
     }
 
@@ -35,6 +38,9 @@ class FaqImportCommitRequest extends ImportSkuRequest
             'changed.array' => 'Daftar baris berubah tidak valid.',
             'changed.max' => 'Terlalu banyak baris dipilih.',
             'changed.*.integer' => 'Nomor baris harus berupa angka.',
+            'suggestions.array' => 'Daftar saran tidak valid.',
+            'suggestions.max' => 'Terlalu banyak saran dipilih.',
+            'suggestions.*.regex' => 'Kunci saran tidak valid.',
         ];
     }
 }

@@ -8,13 +8,20 @@ use PHPUnit\Framework\TestCase;
 
 class FaqImportAnalyzerTest extends TestCase
 {
-    private function rec(int $line, string $sku, string $question, string $answer): array
+    /**
+     * @param  list<string>  $cross
+     * @param  list<string>  $up
+     */
+    private function rec(int $line, string $sku, string $question, string $answer, array $cross = [], array $up = [], string $suggestName = ''): array
     {
         return [
             'line' => $line,
             'sku' => \App\Support\SkuImportAnalyzer::cleanSku($sku),
             'question' => FaqImportAnalyzer::cleanQuestion($question),
             'answer' => FaqImportAnalyzer::cleanAnswer($answer),
+            'cross' => array_map(\App\Support\SkuImportAnalyzer::cleanSku(...), $cross),
+            'up' => array_map(\App\Support\SkuImportAnalyzer::cleanSku(...), $up),
+            'suggest_name' => $suggestName,
         ];
     }
 
@@ -75,7 +82,7 @@ class FaqImportAnalyzerTest extends TestCase
 
     // -------------------------------------------------------- judul kolom
 
-    public function test_detects_columns_in_any_order_and_reports_ignored_ones(): void
+    public function test_cross_up_and_suggest_name_columns_are_detected_and_no_longer_ignored(): void
     {
         $columns = FaqImportAnalyzer::detectColumns([
             1 => [0 => 'Laporan FAQ'],
@@ -85,7 +92,23 @@ class FaqImportAnalyzerTest extends TestCase
 
         $this->assertSame(3, $columns['header']);
         $this->assertSame([0, 2, 3], [$columns['sku'], $columns['question'], $columns['answer']]);
-        $this->assertSame(['NAME', 'CROSS', 'UP', 'SUGGEST NAME'], $columns['ignored']);
+        $this->assertSame([4, 5, 6], [$columns['cross'], $columns['up'], $columns['suggest_name']]);
+        $this->assertSame(['NAME'], $columns['ignored']);
+    }
+
+    public function test_cross_and_up_columns_are_optional_and_have_alternative_names(): void
+    {
+        $plain = FaqImportAnalyzer::detectColumns([1 => [0 => 'SKU', 1 => 'QUESTION', 2 => 'ANSWER']]);
+        $this->assertSame([null, null, null], [$plain['cross'], $plain['up'], $plain['suggest_name']]);
+
+        $named = FaqImportAnalyzer::detectColumns([1 => [0 => 'SKU', 1 => 'QUESTION', 2 => 'ANSWER', 3 => ' Cross-Selling ', 4 => 'Up Sell', 5 => 'Suggest_Name', 6 => 'Catatan']]);
+        $this->assertSame([3, 4, 5], [$named['cross'], $named['up'], $named['suggest_name']]);
+        $this->assertSame(['Catatan'], $named['ignored']);
+
+        // "UP" hanya cocok persis; judul lain yang mengandung "up" tidak salah dikenali.
+        $other = FaqImportAnalyzer::detectColumns([1 => [0 => 'SKU', 1 => 'QUESTION', 2 => 'ANSWER', 3 => 'Update', 4 => 'Group']]);
+        $this->assertSame([null, null], [$other['up'], $other['cross']]);
+        $this->assertSame(['Update', 'Group'], $other['ignored']);
     }
 
     public function test_indonesian_header_names_work(): void
@@ -131,10 +154,39 @@ class FaqImportAnalyzerTest extends TestCase
         $records = FaqImportAnalyzer::extractRecords($rows, ['header' => 1, 'sku' => 0, 'question' => 1, 'answer' => 2]);
 
         $this->assertSame([
-            ['line' => 2, 'sku' => 'BRD-0001', 'question' => 'Apakah ready?', 'answer' => 'Ready kak.'],
-            ['line' => 5, 'sku' => 'BRD-0001', 'question' => '', 'answer' => ''],
-            ['line' => 6, 'sku' => '', 'question' => '', 'answer' => 'Jawaban tanpa pertanyaan'],
+            ['line' => 2, 'sku' => 'BRD-0001', 'question' => 'Apakah ready?', 'answer' => 'Ready kak.', 'cross' => [], 'up' => [], 'suggest_name' => ''],
+            ['line' => 5, 'sku' => 'BRD-0001', 'question' => '', 'answer' => '', 'cross' => [], 'up' => [], 'suggest_name' => ''],
+            ['line' => 6, 'sku' => '', 'question' => '', 'answer' => 'Jawaban tanpa pertanyaan', 'cross' => [], 'up' => [], 'suggest_name' => ''],
         ], $records);
+    }
+
+    public function test_extract_records_reads_cross_and_up_cells_and_keeps_rows_that_only_have_suggestions(): void
+    {
+        $rows = [
+            1 => [0 => 'SKU', 1 => 'NAME', 2 => 'QUESTION', 3 => 'ANSWER', 4 => 'CROSS', 5 => 'UP', 6 => 'SUGGEST NAME'],
+            2 => [0 => 'brd-0001', 1 => 'x', 2 => 'Ready?', 3 => 'Ready.', 4 => 'brd-0028', 6 => ' Arduino  Mega '],
+            3 => [0 => 'BRD-0001', 5 => "esp-0012,\n BRD-0046 ;esp-0012"],
+            4 => [4 => 'BRD-0003'],
+            5 => [1 => 'hanya nama'],
+        ];
+
+        $records = FaqImportAnalyzer::extractRecords($rows, ['header' => 1, 'sku' => 0, 'question' => 2, 'answer' => 3, 'cross' => 4, 'up' => 5, 'suggest_name' => 6]);
+
+        $this->assertCount(3, $records, 'baris 5 hanya berisi NAME (kolom yang diabaikan), jadi dilewati');
+        $this->assertSame(['BRD-0028'], $records[0]['cross']);
+        $this->assertSame('Arduino Mega', $records[0]['suggest_name']);
+        $this->assertSame(['ESP-0012', 'BRD-0046'], $records[1]['up'], 'dipisah koma/baris baru/titik koma, huruf besar, kembar dibuang');
+        $this->assertSame('', $records[1]['question']);
+        $this->assertSame(['line' => 4, 'sku' => '', 'cross' => ['BRD-0003']], ['line' => $records[2]['line'], 'sku' => $records[2]['sku'], 'cross' => $records[2]['cross']]);
+    }
+
+    public function test_split_skus(): void
+    {
+        $this->assertSame([], FaqImportAnalyzer::splitSkus(''));
+        $this->assertSame([], FaqImportAnalyzer::splitSkus(" , ;\n | "));
+        $this->assertSame(['A-1'], FaqImportAnalyzer::splitSkus(' a-1 '));
+        $this->assertSame(['A-1', 'B-2', 'C-3', 'D-4'], FaqImportAnalyzer::splitSkus("a-1,b-2;c-3\r\nd-4|a-1"));
+        $this->assertSame(['SKU DENGAN SPASI'], FaqImportAnalyzer::splitSkus('sku  dengan spasi'), 'spasi di dalam SKU dirapikan, tidak dipecah');
     }
 
     // ------------------------------------------------------------- analisis
@@ -346,5 +398,193 @@ class FaqImportAnalyzerTest extends TestCase
         $this->assertStringContainsString('baris 7', (string) $r[4]['warning']);
         $this->assertStringContainsString('baris 6', (string) $r[5]['warning']);
         $this->assertNull($r[0]['warning']);
+    }
+
+    // ------------------------------------------------------- saran (CROSS / UP)
+
+    /** @return array<int, array<string, array<int, true>>> */
+    private function stored(array $entries): array
+    {
+        $out = [];
+        foreach ($entries as [$productId, $type, $targetId]) {
+            $out[$productId][$type][$targetId] = true;
+        }
+
+        return $out;
+    }
+
+    private function suggestionProducts(): array
+    {
+        return $this->products(['BRD-0001', 'BRD-0002', 'BRD-0003', 'ESP-0012']);
+    }
+
+    public function test_rows_that_only_carry_suggestions_are_not_faq_problems(): void
+    {
+        $records = [
+            $this->rec(2, 'BRD-0001', 'Apakah ready?', 'Ready kak.'),
+            $this->rec(3, 'BRD-0001', '', '', ['BRD-0002']),
+            $this->rec(4, 'BRD-0001', '', '', [], ['BRD-0003']),
+            $this->rec(5, 'BRD-0001', '', ''),
+            $this->rec(6, 'BRD-0001', '', 'jawaban saja', ['BRD-0002']),
+        ];
+
+        $faq = FaqImportAnalyzer::analyze($records, $this->suggestionProducts(), []);
+
+        $this->assertSame([2, 5, 6], array_column($faq, 'line'), 'baris 3 dan 4 hanya saran: tidak ada baris FAQ-nya');
+        $this->assertSame(['new', 'problem', 'problem'], array_column($faq, 'status'));
+        $this->assertSame('Pertanyaan kosong.', $faq[1]['message'], 'baris kosong tanpa saran tetap dilaporkan seperti dulu');
+    }
+
+    public function test_new_suggestions_for_cross_and_up_with_automatic_messages(): void
+    {
+        $rows = FaqImportAnalyzer::analyzeSuggestions([
+            $this->rec(2, 'brd-0001', 'q', 'a', ['brd-0002'], ['BRD-0003']),
+        ], $this->suggestionProducts(), []);
+
+        $this->assertCount(2, $rows);
+        $this->assertSame(['2:cross:1', '2:upsell:1'], array_column($rows, 'key'));
+        $this->assertSame(['new', 'new'], array_column($rows, 'status'));
+        $this->assertSame([true, true], array_column($rows, 'selected'));
+        $this->assertSame(['BRD-0001', 'BRD-0001'], array_column($rows, 'sku'));
+        $this->assertSame('Produk BRD-0001', $rows[0]['product_name']);
+        $this->assertSame('Produk BRD-0002', $rows[0]['target_name']);
+        $this->assertStringContainsString('Produk BRD-0002 (BRD-0002)', (string) $rows[0]['pitch']);
+        $this->assertStringContainsString('dipadukan', (string) $rows[0]['pitch']);
+        $this->assertStringContainsString('lebih tinggi', (string) $rows[1]['pitch']);
+        $this->assertLessThanOrEqual(1000, mb_strlen((string) $rows[1]['pitch']));
+    }
+
+    public function test_the_default_pitch_fits_even_the_longest_product_name(): void
+    {
+        $pitch = FaqImportAnalyzer::defaultPitch('upsell', str_repeat('S', 255), str_repeat('N', 300));
+
+        $this->assertLessThanOrEqual(1000, mb_strlen($pitch));
+    }
+
+    public function test_existing_and_repeated_suggestions_are_same_and_never_overwritten(): void
+    {
+        $stored = $this->stored([[1, 'cross', 2]]); // BRD-0001 sudah punya cross ke BRD-0002 (id 2)
+
+        $rows = FaqImportAnalyzer::analyzeSuggestions([
+            $this->rec(2, 'BRD-0001', 'q', 'a', ['BRD-0002', 'BRD-0003']),
+            $this->rec(3, 'BRD-0001', 'q2', 'a2', ['BRD-0003']),
+            $this->rec(4, 'BRD-0001', 'q3', 'a3', [], ['BRD-0002']), // jenis lain: bukan kembar
+        ], $this->suggestionProducts(), $stored);
+
+        $this->assertSame(['same', 'new', 'same', 'new'], array_column($rows, 'status'));
+        $this->assertSame('Sudah ada di daftar saran produk ini.', $rows[0]['message']);
+        $this->assertStringContainsString('sama dengan baris 2', (string) $rows[2]['message']);
+        $this->assertSame([false, true, false, true], array_column($rows, 'selected'));
+        $this->assertNull($rows[0]['pitch']);
+    }
+
+    public function test_suggestion_problems(): void
+    {
+        $rows = FaqImportAnalyzer::analyzeSuggestions([
+            $this->rec(2, 'BRD-0001', 'q', 'a', ['TIDAK-ADA']),
+            $this->rec(3, 'BRD-0001', 'q', 'a', ['BRD-0001']),
+            $this->rec(4, 'XXX-9', 'q', 'a', ['BRD-0002']),
+            $this->rec(5, '', '', '', ['BRD-0002']),
+            $this->rec(6, 'BRD-0001', 'q', 'a', array_map(fn ($i) => sprintf('P-%03d', $i), range(1, 21))),
+        ], $this->suggestionProducts(), []);
+
+        $this->assertSame(['problem', 'problem', 'problem', 'problem', 'problem'], array_column($rows, 'status'));
+        $this->assertSame([false, false, false, false, false], array_column($rows, 'selected'));
+        $this->assertSame('SKU tujuan tidak terdaftar. Tambahkan produknya dulu lewat Impor SKU.', $rows[0]['message']);
+        $this->assertSame('SKU tujuan sama dengan produknya sendiri.', $rows[1]['message']);
+        $this->assertStringContainsString('SKU tidak terdaftar', (string) $rows[2]['message']);
+        $this->assertSame('SKU kosong.', $rows[3]['message']);
+        $this->assertStringContainsString('21 SKU; maksimal 20', (string) $rows[4]['message']);
+        $this->assertSame('6:cross:1', $rows[4]['key']);
+    }
+
+    public function test_a_suggestion_is_independent_of_the_faq_on_the_same_row(): void
+    {
+        // Baris 3 dan 5 memuat pertanyaan yang sama dengan jawaban berbeda (FAQ-nya bermasalah),
+        // tetapi saran CROSS di baris itu tetap sah dan tetap bisa diimpor.
+        $records = [
+            $this->rec(3, 'BRD-0001', 'Apakah sudah termasuk kabel?', 'Jawaban A', ['ESP-0012']),
+            $this->rec(5, 'BRD-0001', 'Apakah sudah termasuk kabel?', 'Jawaban B', ['BRD-0002']),
+        ];
+
+        $faq = FaqImportAnalyzer::analyze($records, $this->suggestionProducts(), []);
+        $suggestions = FaqImportAnalyzer::analyzeSuggestions($records, $this->suggestionProducts(), []);
+
+        $this->assertSame(['problem', 'problem'], array_column($faq, 'status'));
+        $this->assertSame(['new', 'new'], array_column($suggestions, 'status'));
+    }
+
+    public function test_suggest_name_only_warns_when_the_row_has_a_single_target_with_a_different_name(): void
+    {
+        $products = ['BRD-0001' => ['id' => 1, 'name' => 'Papan A'], 'BRD-0002' => ['id' => 2, 'name' => 'ARDUINO MEGA 2560'], 'BRD-0003' => ['id' => 3, 'name' => 'Kabel']];
+
+        $rows = FaqImportAnalyzer::analyzeSuggestions([
+            $this->rec(2, 'BRD-0001', 'q', 'a', ['BRD-0002'], [], 'arduino  mega-2560'), // sama (kunci huruf/angka)
+            $this->rec(3, 'BRD-0001', 'q', 'a', ['BRD-0003'], [], 'Nama salah ketik'),   // beda: peringatan
+            $this->rec(4, 'BRD-0001', 'q', 'a', ['BRD-0002'], ['BRD-0003'], 'Nama salah ketik'), // dua tujuan: tidak bisa dicocokkan
+        ], $products, []);
+
+        $this->assertNull($rows[0]['warning']);
+        $this->assertStringContainsString('berbeda dari nama produk tujuan', (string) $rows[1]['warning']);
+        $this->assertSame('new', $rows[1]['status'], 'peringatan tidak memblokir');
+        $this->assertNull($rows[2]['warning']);
+        $this->assertNull($rows[3]['warning']);
+    }
+
+    public function test_plan_suggestions_writes_only_new_rows_and_counts_the_rest_as_skipped(): void
+    {
+        $products = $this->suggestionProducts();
+        $rows = FaqImportAnalyzer::analyzeSuggestions([
+            $this->rec(2, 'BRD-0001', 'q', 'a', ['BRD-0002']),                  // 2:cross:1 baru
+            $this->rec(3, 'BRD-0001', 'q', 'a', ['BRD-0001']),                  // 3:cross:1 bermasalah
+            $this->rec(4, 'BRD-0001', 'q', 'a', [], ['BRD-0003']),              // 4:upsell:1 baru
+            $this->rec(5, 'BRD-0001', 'q', 'a', ['BRD-0002']),                  // 5:cross:1 kembar
+        ], $products, $this->stored([]));
+
+        $plan = FaqImportAnalyzer::planSuggestions($rows, ['2:cross:1', '3:cross:1', '4:upsell:1', '5:cross:1', '99:cross:1', '2:cross:1'], $products);
+
+        $this->assertSame([
+            ['product_id' => 1, 'target_id' => 2, 'type' => 'cross', 'pitch' => $rows[0]['pitch']],
+            ['product_id' => 1, 'target_id' => 3, 'type' => 'upsell', 'pitch' => $rows[2]['pitch']],
+        ], $plan['inserts']);
+        $this->assertSame(3, $plan['skipped'], '3 (bermasalah), 5 (kembar), 99 (tidak ada); kunci ganda dihitung sekali');
+
+        // Jenis yang dikirim sebagai kunci tidak mengubah apa pun: "2:upsell:1" tidak ada (yang ada 2:cross:1).
+        $this->assertSame([], FaqImportAnalyzer::planSuggestions($rows, ['2:upsell:1'], $products)['inserts']);
+    }
+
+    public function test_plan_suggestions_skips_what_someone_else_saved_since_the_preview(): void
+    {
+        $products = $this->suggestionProducts();
+        $records = [$this->rec(2, 'BRD-0001', 'q', 'a', ['BRD-0002'])];
+
+        $atPreview = FaqImportAnalyzer::analyzeSuggestions($records, $products, []);
+        $atCommit = FaqImportAnalyzer::analyzeSuggestions($records, $products, $this->stored([[1, 'cross', 2]]));
+
+        $this->assertSame('new', $atPreview[0]['status']);
+        $plan = FaqImportAnalyzer::planSuggestions($atCommit, ['2:cross:1'], $products);
+        $this->assertSame([], $plan['inserts']);
+        $this->assertSame(1, $plan['skipped']);
+    }
+
+    public function test_real_world_suggestions_from_the_faq_file(): void
+    {
+        // Baris 2-7 dari berkas asli: kolom CROSS berisi SKU tujuan; baris 4 menunjuk produknya sendiri.
+        $products = $this->products(['BRD-0001', 'BRD-0028', 'ESP-0012', 'BRD-0046', 'BRD-0040']);
+        $records = [
+            $this->rec(2, 'BRD-0001', 'Apakah perlu menginstal driver?', 'Tidak perlu.', ['BRD-0028'], [], 'ARDUINO MEGA 2560 R3 REV3'),
+            $this->rec(3, 'BRD-0001', 'Apakah sudah termasuk kabel?', 'Perbedaan IC.', ['ESP-0012'], [], 'ESP32 DEVKITC'),
+            $this->rec(4, 'BRD-0001', 'Apakah produk ini original?', 'IC original.', ['BRD-0001'], [], 'ARDUINO MEGA 2560 R3'),
+            $this->rec(5, 'BRD-0001', 'Apakah sudah termasuk kabel?', 'Sudah include kabel.', ['BRD-0046']),
+            $this->rec(6, 'BRD-0001', 'Kenapa port tidak terdeteksi?', 'Troubleshoot.', ['BRD-0040']),
+            $this->rec(7, 'BRD-0001', 'Apakah bisa digunakan untuk HID?', 'Troubleshoot.'),
+        ];
+
+        $rows = FaqImportAnalyzer::analyzeSuggestions($records, $products, []);
+
+        $this->assertSame([2, 3, 4, 5, 6], array_column($rows, 'line'), 'baris 7 tidak punya saran');
+        $this->assertSame(['new', 'new', 'problem', 'new', 'new'], array_column($rows, 'status'));
+        $this->assertSame('SKU tujuan sama dengan produknya sendiri.', $rows[2]['message']);
+        $this->assertSame(['BRD-0028', 'ESP-0012', 'BRD-0001', 'BRD-0046', 'BRD-0040'], array_column($rows, 'target_sku'));
     }
 }

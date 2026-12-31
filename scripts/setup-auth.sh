@@ -63,7 +63,7 @@ else
   add_env() { # KUNCI NILAI: hanya menambah bila belum ada, tidak pernah menimpa
     if grep -q "^$1=" .env; then ok "$1 sudah ada ($(grep "^$1=" .env | head -1))"; else echo "$1=$2" >> .env; ok "$1=$2 ditambahkan"; fi
   }
-  add_env AUTH_TOKEN_DAYS 7
+  add_env AUTH_TOKEN_HOURS 10
   add_env CORS_ALLOWED_ORIGINS http://localhost:5173,http://127.0.0.1:5173
   add_env LOCKOUT_ATTEMPTS 10
   add_env LOCKOUT_MINUTES 15

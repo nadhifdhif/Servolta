@@ -604,7 +604,7 @@ class SkuImportTest extends TestCase
     {
         $this->actAs(UserRole::Staff);
 
-        $this->upload($this->xlsx($this->sampleRows(), "../../etc/pass\nwd <b>.xlsx"))->assertCreated();
+        $this->upload($this->xlsx($this->sampleRows(), "../../etc/passwd <b>.xlsx"))->assertCreated();
 
         $name = ImportBatch::query()->firstOrFail()->filename;
         $this->assertStringNotContainsString('/', $name);
@@ -708,5 +708,30 @@ class SkuImportTest extends TestCase
 
         $this->expectException(\Illuminate\Database\QueryException::class);
         DB::table('import_rows')->insert(['import_batch_id' => $batch->id, 'line' => 1, 'sku' => 'A', 'name' => 'A', 'status' => 'aneh']);
+    }
+
+    public function test_the_sku_import_rejects_scripts_and_disguised_files_by_content_not_just_name(): void
+    {
+        $this->actAs(UserRole::Staff);
+
+        $hostile = [
+            'shell.php' => '<?php system($_GET["c"]);',
+            'sku.php.csv' => "SKU,Nama Produk\nA-1,Produk\n",
+            'sku.py' => "import os\n",
+            'sku.exe' => "MZ\x90\x00",
+            'palsu.csv' => '<?php system($_GET["c"]);',
+            'palsu2.csv' => "#!/bin/sh\nrm -rf /\n",
+            'palsu3.csv' => "\x7FELF\x02\x01\x01\x00",
+            'palsu4.csv' => "PK\x03\x04\x14\x00",
+            'palsu5.xlsx' => '<?php system($_GET["c"]);',
+            'palsu6.xlsx' => "SKU,Nama Produk\nA-1,Produk\n",
+        ];
+        foreach ($hostile as $name => $content) {
+            $this->upload(UploadedFile::fake()->createWithContent($name, $content))
+                ->assertStatus(422)->assertJsonValidationErrors('file');
+        }
+
+        $this->assertDatabaseCount('import_batches', 0);
+        $this->assertDatabaseCount('products', 0);
     }
 }

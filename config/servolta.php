@@ -1,8 +1,9 @@
 <?php
 
 return [
-    // Masa berlaku token login (hari). Setelah itu pengguna harus masuk lagi.
-    'token_days' => (int) env('AUTH_TOKEN_DAYS', 7),
+    // Masa berlaku token login (jam), dihitung sejak masuk dan TIDAK diperpanjang oleh pemakaian.
+    // Setelah itu API membalas 401 dan pengguna harus masuk lagi. Bawaan 10 jam (satu hari kerja).
+    'token_hours' => (int) env('AUTH_TOKEN_HOURS', 10),
 
     // Akun dikunci sementara setelah sekian kali salah sandi beruntun.
     'lockout_attempts' => (int) env('LOCKOUT_ATTEMPTS', 10),

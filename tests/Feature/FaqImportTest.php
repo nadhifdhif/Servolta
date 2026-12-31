@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Enums\UserRole;
 use App\Models\Faq;
 use App\Models\Product;
+use App\Models\SellingSuggestion;
+use ZipArchive;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -151,13 +153,17 @@ class FaqImportTest extends TestCase
     {
         $this->actAs(UserRole::Staff);
 
+        // CROSS, UP, dan SUGGEST NAME sekarang DIPAKAI (saran upselling/cross selling); hanya NAME dan kolom
+        // tak dikenal yang diabaikan.
         $this->preview($this->xlsx([
-            ['SKU', 'NAME', 'QUESTION', 'ANSWER', 'CROSS', 'UP', 'SUGGEST NAME'],
-            ['BRD-0001', 'Arduino', 'Apakah bisa COD?', 'Bisa.', 'BRD-0002', null, 'ARDUINO UNO'],
+            ['SKU', 'NAME', 'QUESTION', 'ANSWER', 'CROSS', 'UP', 'SUGGEST NAME', 'Catatan'],
+            ['BRD-0001', 'Arduino', 'Apakah bisa COD?', 'Bisa.', 'BRD-0002', null, 'ARDUINO UNO', 'x'],
         ]))
             ->assertOk()
-            ->assertJsonPath('data.ignored_columns', ['NAME', 'CROSS', 'UP', 'SUGGEST NAME'])
-            ->assertJsonPath('data.counts.new', 1);
+            ->assertJsonPath('data.ignored_columns', ['NAME', 'Catatan'])
+            ->assertJsonPath('data.has_suggestion_columns', true)
+            ->assertJsonPath('data.counts.new', 1)
+            ->assertJsonPath('data.suggestion_counts.new', 1);
     }
 
     public function test_multiline_answers_keep_their_line_breaks_in_xlsx_and_csv(): void
@@ -268,7 +274,7 @@ class FaqImportTest extends TestCase
 
         $this->commit($this->xlsx($this->sample()), [4, 5], [3])
             ->assertOk()
-            ->assertJsonPath('data.result', ['created' => 2, 'updated' => 1, 'skipped' => 0]);
+            ->assertJsonPath('data.result', ['created' => 2, 'updated' => 1, 'skipped' => 0, 'suggestions_created' => 0, 'suggestions_skipped' => 0]);
 
         $this->assertDatabaseCount('faqs', 4);
         $this->assertSame('Ready, stok banyak.', $this->a->faqs()->where('question', 'Apakah ready?')->value('answer'));
@@ -296,7 +302,7 @@ class FaqImportTest extends TestCase
     {
         $this->actAs(UserRole::Staff);
 
-        $this->commit($this->xlsx($this->sample()), [5])->assertOk()->assertJsonPath('data.result', ['created' => 1, 'updated' => 0, 'skipped' => 0]);
+        $this->commit($this->xlsx($this->sample()), [5])->assertOk()->assertJsonPath('data.result', ['created' => 1, 'updated' => 0, 'skipped' => 0, 'suggestions_created' => 0, 'suggestions_skipped' => 0]);
 
         $this->assertDatabaseCount('faqs', 3);
         $this->assertSame('Ready kak.', $this->a->faqs()->where('question', 'Apakah ready?')->value('answer'));
@@ -320,7 +326,7 @@ class FaqImportTest extends TestCase
         // 2 = sama, 6 dan 7 = bermasalah, 8 = duplikat (sama), 3 = berubah (dikirim sebagai "baru"), 999 = tidak ada.
         $this->commit($this->xlsx($this->sample()), [2, 6, 7, 8, 3, 999], [4, 5])
             ->assertOk()
-            ->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 8]);
+            ->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 8, 'suggestions_created' => 0, 'suggestions_skipped' => 0]);
 
         $this->assertDatabaseCount('faqs', 2);
         $this->assertSame('Ready kak.', $this->a->faqs()->where('question', 'Apakah ready?')->value('answer'));
@@ -335,7 +341,7 @@ class FaqImportTest extends TestCase
             ['BRD-0002', 'Apakah sudah termasuk kabel?', 'Jawaban dua.'],
         ];
 
-        $this->commit($this->xlsx($rows), [2, 3])->assertOk()->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 2]);
+        $this->commit($this->xlsx($rows), [2, 3])->assertOk()->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 2, 'suggestions_created' => 0, 'suggestions_skipped' => 0]);
 
         $this->assertDatabaseCount('faqs', 2);
     }
@@ -350,7 +356,7 @@ class FaqImportTest extends TestCase
         // Baris 4 yang tadinya "baru" kini "berubah": tidak boleh menimpa pekerjaan orang lain.
         $this->commit($this->xlsx($this->sample()), [4, 5])
             ->assertOk()
-            ->assertJsonPath('data.result', ['created' => 1, 'updated' => 0, 'skipped' => 1]);
+            ->assertJsonPath('data.result', ['created' => 1, 'updated' => 0, 'skipped' => 1, 'suggestions_created' => 0, 'suggestions_skipped' => 0]);
 
         $this->assertSame('Jawaban orang lain.', $this->a->faqs()->where('question', 'Apakah bisa COD?')->value('answer'));
         $this->assertSame(1, $this->a->faqs()->where('question', 'Apakah bisa COD?')->count());
@@ -363,10 +369,10 @@ class FaqImportTest extends TestCase
 
         $faq = $this->a->faqs()->where('question', 'Apakah ready?')->firstOrFail();
         $faq->update(['answer' => 'Ready, stok banyak.']); // sudah diperbarui orang lain: kini "sama"
-        $this->commit($this->xlsx($this->sample()), [], [3])->assertOk()->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 1]);
+        $this->commit($this->xlsx($this->sample()), [], [3])->assertOk()->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 1, 'suggestions_created' => 0, 'suggestions_skipped' => 0]);
 
         $faq->delete(); // dihapus: baris 3 kini "baru", bukan "berubah"
-        $this->commit($this->xlsx($this->sample()), [], [3])->assertOk()->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 1]);
+        $this->commit($this->xlsx($this->sample()), [], [3])->assertOk()->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 1, 'suggestions_created' => 0, 'suggestions_skipped' => 0]);
         $this->assertDatabaseMissing('faqs', ['question' => 'Apakah ready?']);
     }
 
@@ -377,7 +383,7 @@ class FaqImportTest extends TestCase
         $this->commit($this->xlsx($this->sample()), [4, 5], [3])->assertOk()->assertJsonPath('data.result.created', 2);
         $this->commit($this->xlsx($this->sample()), [4, 5], [3])
             ->assertOk()
-            ->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 3]);
+            ->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 3, 'suggestions_created' => 0, 'suggestions_skipped' => 0]);
 
         $this->assertDatabaseCount('faqs', 4);
     }
@@ -410,6 +416,327 @@ class FaqImportTest extends TestCase
         $this->assertSame("Langkah 1\nLangkah 2", $this->b->faqs()->where('question', 'Cara reset?')->value('answer'));
     }
 
+    // ----------------------------------------------- saran (CROSS / UP)
+
+    private function third(): Product
+    {
+        return Product::query()->create(['sku' => 'ESP-0012', 'name' => 'ESP32 DevKit']);
+    }
+
+    /**
+     * Mirip berkas asli: SKU, NAME, QUESTION, ANSWER, CROSS, UP, SUGGEST NAME.
+     * Baris 2 cross baru, 3 up baru, 4 menunjuk dirinya sendiri, 5 hanya saran (tanpa FAQ), 6 tujuan tak terdaftar,
+     * 7 kembar dari baris 2.
+     *
+     * @return array<int, array<int, string|null>>
+     */
+    private function withSuggestions(): array
+    {
+        return [
+            ['SKU', 'NAME', 'QUESTION', 'ANSWER', 'CROSS', 'UP', 'SUGGEST NAME'],
+            ['BRD-0001', 'Arduino Mega', 'Apakah bisa COD?', 'Bisa kak.', 'BRD-0002', null, 'Arduino Uno'],
+            ['BRD-0001', 'Arduino Mega', 'Apakah ada garansi?', 'Ada.', null, 'ESP-0012', 'ESP32 DevKit'],
+            ['BRD-0001', 'Arduino Mega', 'Apakah original?', 'Original.', 'BRD-0001', null, 'Arduino Mega'],
+            ['BRD-0001', 'Arduino Mega', null, null, 'ESP-0012', null, 'ESP32 DevKit'],
+            ['BRD-0001', 'Arduino Mega', 'Apakah ada kabel?', 'Ada.', 'TIDAK-ADA', null, 'Entah'],
+            ['BRD-0001', 'Arduino Mega', 'Apakah bisa kirim?', 'Bisa.', 'BRD-0002', null, 'Arduino Uno'],
+        ];
+    }
+
+    private function commitWithSuggestions(UploadedFile $file, array $new = [], array $changed = [], array $suggestions = [])
+    {
+        return $this->post('/api/faq-imports/commit', ['file' => $file, 'new' => $new, 'changed' => $changed, 'suggestions' => $suggestions], ['Accept' => 'application/json']);
+    }
+
+    public function test_preview_reads_cross_and_up_columns_into_suggestions(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $this->third();
+
+        $response = $this->preview($this->xlsx($this->withSuggestions()))->assertOk();
+
+        $response
+            ->assertJsonPath('data.has_suggestion_columns', true)
+            ->assertJsonPath('data.ignored_columns', ['NAME'])
+            ->assertJsonPath('data.suggestion_counts', ['new' => 3, 'same' => 1, 'problem' => 2])
+            ->assertJsonStructure(['data' => ['suggestions' => [['key', 'line', 'sku', 'product_name', 'type', 'target_sku', 'target_name', 'status', 'selected', 'message', 'warning', 'pitch']]]]);
+
+        $rows = collect($response->json('data.suggestions'))->keyBy('key');
+        $this->assertSame(['2:cross:1', '3:upsell:1', '4:cross:1', '5:cross:1', '6:cross:1', '7:cross:1'], $rows->keys()->all());
+        $this->assertSame(['new', 'new', 'problem', 'new', 'problem', 'same'], $rows->pluck('status')->values()->all());
+        $this->assertSame('Arduino Uno', $rows['2:cross:1']['target_name']);
+        $this->assertSame('Arduino Mega', $rows['2:cross:1']['product_name']);
+        $this->assertTrue($rows['2:cross:1']['selected']);
+        $this->assertStringContainsString('Arduino Uno (BRD-0002)', $rows['2:cross:1']['pitch']);
+        $this->assertSame('SKU tujuan sama dengan produknya sendiri.', $rows['4:cross:1']['message']);
+        $this->assertStringContainsString('SKU tujuan tidak terdaftar', $rows['6:cross:1']['message']);
+        $this->assertStringContainsString('sama dengan baris 2', $rows['7:cross:1']['message']);
+        $this->assertSame(0, SellingSuggestion::query()->count(), 'pratinjau tidak menulis apa pun');
+    }
+
+    public function test_a_row_with_only_suggestions_is_not_a_faq_problem(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $this->third();
+
+        $response = $this->preview($this->xlsx($this->withSuggestions()))->assertOk();
+
+        $this->assertSame([2, 3, 4, 6, 7], collect($response->json('data.rows'))->pluck('line')->all(), 'baris 5 hanya saran: tidak ada baris FAQ');
+        $this->assertSame(0, $response->json('data.counts.problem'));
+    }
+
+    public function test_a_file_without_cross_and_up_columns_has_no_suggestions(): void
+    {
+        $this->actAs(UserRole::Staff);
+
+        $this->preview($this->xlsx($this->sample()))->assertOk()
+            ->assertJsonPath('data.has_suggestion_columns', false)
+            ->assertJsonPath('data.suggestion_counts', ['new' => 0, 'same' => 0, 'problem' => 0])
+            ->assertJsonPath('data.suggestions', []);
+    }
+
+    public function test_cells_with_several_skus_become_several_suggestions(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $this->third();
+
+        $this->preview($this->xlsx([
+            ['SKU', 'QUESTION', 'ANSWER', 'CROSS', 'UP'],
+            ['BRD-0001', 'Apakah bisa COD?', 'Bisa kak.', "brd-0002, esp-0012\n", 'ESP-0012;BRD-0002'],
+        ]))
+            ->assertOk()
+            ->assertJsonPath('data.suggestion_counts.new', 4)
+            ->assertJsonPath('data.suggestions.1.key', '2:cross:2')
+            ->assertJsonPath('data.suggestions.3.key', '2:upsell:2');
+    }
+
+    public function test_commit_writes_only_the_selected_suggestions(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $esp = $this->third();
+
+        $this->commitWithSuggestions($this->xlsx($this->withSuggestions()), [], [], ['2:cross:1', '3:upsell:1'])
+            ->assertOk()
+            ->assertJsonPath('data.result', ['created' => 0, 'updated' => 0, 'skipped' => 0, 'suggestions_created' => 2, 'suggestions_skipped' => 0]);
+
+        $this->assertSame(2, SellingSuggestion::query()->count());
+        $cross = SellingSuggestion::query()->where('type', 'cross')->firstOrFail();
+        $this->assertSame([$this->a->id, $this->b->id], [$cross->product_id, $cross->target_id]);
+        $this->assertStringContainsString('Arduino Uno (BRD-0002)', $cross->pitch);
+        $up = SellingSuggestion::query()->where('type', 'upsell')->firstOrFail();
+        $this->assertSame([$this->a->id, $esp->id], [$up->product_id, $up->target_id]);
+        $this->assertDatabaseCount('faqs', 2);
+
+        // Tidak dipilih = tidak ditulis ("5:cross:1" sah tetapi tidak dikirim).
+        $this->assertFalse(SellingSuggestion::query()->where('product_id', $this->a->id)->where('target_id', $esp->id)->where('type', 'cross')->exists());
+    }
+
+    public function test_faqs_and_suggestions_are_saved_together_and_shown_on_the_product(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $this->third();
+
+        $this->commitWithSuggestions($this->xlsx($this->withSuggestions()), [2, 3], [], ['2:cross:1', '3:upsell:1', '5:cross:1'])
+            ->assertOk()
+            ->assertJsonPath('data.result.created', 2)
+            ->assertJsonPath('data.result.suggestions_created', 3);
+
+        $this->getJson("/api/products/{$this->a->id}/selling")->assertOk()->assertJsonCount(3, 'data');
+    }
+
+    public function test_commit_with_only_suggestions_is_accepted_but_nothing_selected_is_not(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $this->third();
+
+        $this->commitWithSuggestions($this->xlsx($this->withSuggestions()), [], [], ['2:cross:1'])->assertOk();
+        $this->commitWithSuggestions($this->xlsx($this->withSuggestions()))->assertStatus(422)->assertJsonPath('message', 'Belum ada baris yang dipilih.');
+    }
+
+    public function test_problem_and_duplicate_suggestions_cannot_be_forced_in(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $this->third();
+
+        $this->commitWithSuggestions($this->xlsx($this->withSuggestions()), [], [], ['4:cross:1', '6:cross:1', '7:cross:1', '99:cross:1'])
+            ->assertOk()
+            ->assertJsonPath('data.result.suggestions_created', 0)
+            ->assertJsonPath('data.result.suggestions_skipped', 4);
+
+        $this->assertSame(0, SellingSuggestion::query()->count());
+    }
+
+    public function test_a_suggestion_that_already_exists_is_skipped_and_its_message_is_not_overwritten(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $this->third();
+        SellingSuggestion::query()->forceCreate(['product_id' => $this->a->id, 'target_id' => $this->b->id, 'type' => 'cross', 'pitch' => 'Pesan tulisan tangan.']);
+
+        $preview = $this->preview($this->xlsx($this->withSuggestions()))->assertOk();
+        $this->assertSame('same', collect($preview->json('data.suggestions'))->firstWhere('key', '2:cross:1')['status']);
+
+        $this->commitWithSuggestions($this->xlsx($this->withSuggestions()), [], [], ['2:cross:1', '3:upsell:1'])
+            ->assertOk()
+            ->assertJsonPath('data.result.suggestions_created', 1)
+            ->assertJsonPath('data.result.suggestions_skipped', 1);
+
+        $this->assertSame('Pesan tulisan tangan.', SellingSuggestion::query()->where('target_id', $this->b->id)->where('type', 'cross')->value('pitch'));
+        $this->assertSame(2, SellingSuggestion::query()->count());
+    }
+
+    public function test_a_suggestion_saved_by_someone_else_since_the_preview_is_not_duplicated(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $this->third();
+
+        $this->preview($this->xlsx($this->withSuggestions()))->assertOk(); // pratinjau: baru
+        SellingSuggestion::query()->forceCreate(['product_id' => $this->a->id, 'target_id' => $this->b->id, 'type' => 'cross', 'pitch' => 'Rekan menulis ini.']);
+
+        $this->commitWithSuggestions($this->xlsx($this->withSuggestions()), [], [], ['2:cross:1'])
+            ->assertOk()
+            ->assertJsonPath('data.result.suggestions_created', 0)
+            ->assertJsonPath('data.result.suggestions_skipped', 1);
+
+        $this->assertSame(1, SellingSuggestion::query()->count());
+        $this->assertSame('Rekan menulis ini.', SellingSuggestion::query()->value('pitch'));
+    }
+
+    public function test_saving_the_same_suggestions_twice_does_not_duplicate(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $this->third();
+
+        $this->commitWithSuggestions($this->xlsx($this->withSuggestions()), [], [], ['2:cross:1', '3:upsell:1'])->assertOk();
+        $this->commitWithSuggestions($this->xlsx($this->withSuggestions()), [], [], ['2:cross:1', '3:upsell:1'])
+            ->assertOk()->assertJsonPath('data.result.suggestions_created', 0)->assertJsonPath('data.result.suggestions_skipped', 2);
+
+        $this->assertSame(2, SellingSuggestion::query()->count());
+    }
+
+    public function test_the_same_target_can_be_both_cross_and_upsell(): void
+    {
+        $this->actAs(UserRole::Staff);
+
+        $this->commitWithSuggestions($this->xlsx([
+            ['SKU', 'QUESTION', 'ANSWER', 'CROSS', 'UP'],
+            ['BRD-0001', 'Apakah bisa COD?', 'Bisa kak.', 'BRD-0002', 'BRD-0002'],
+        ]), [], [], ['2:cross:1', '2:upsell:1'])->assertOk()->assertJsonPath('data.result.suggestions_created', 2);
+
+        $this->assertSame(['cross', 'upsell'], SellingSuggestion::query()->orderBy('type')->pluck('type')->all());
+    }
+
+    public function test_suggestions_work_in_csv_too(): void
+    {
+        $this->actAs(UserRole::Staff);
+
+        $csv = "SKU;NAME;QUESTION;ANSWER;CROSS;UP;SUGGEST NAME\nBRD-0001;Mega;Apakah bisa COD?;Bisa.;BRD-0002;;Arduino Uno\n";
+
+        $this->commitWithSuggestions($this->csv($csv), [2], [], ['2:cross:1'])
+            ->assertOk()->assertJsonPath('data.result.created', 1)->assertJsonPath('data.result.suggestions_created', 1);
+    }
+
+    public function test_suggestion_key_validation(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $file = fn () => $this->xlsx($this->withSuggestions());
+
+        $this->post('/api/faq-imports/commit', ['file' => $file(), 'suggestions' => 'abc'], ['Accept' => 'application/json'])
+            ->assertStatus(422)->assertJsonValidationErrors('suggestions');
+        foreach (['2', '2:cross', 'x:cross:1', '2:foo:1', '2:cross:1; DROP', '2:CROSS:1', '-2:cross:1'] as $bad) {
+            $this->commitWithSuggestions($file(), [], [], [$bad])->assertStatus(422)->assertJsonValidationErrors('suggestions.0');
+        }
+        $this->commitWithSuggestions($file(), [], [], ['2:cross:1', '2:cross:1'])->assertStatus(422);
+
+        $this->assertSame(0, SellingSuggestion::query()->count());
+    }
+
+    public function test_intern_cannot_save_suggestions(): void
+    {
+        $this->actAs(UserRole::Intern);
+
+        $this->commitWithSuggestions($this->xlsx($this->withSuggestions()), [], [], ['2:cross:1'])->assertForbidden();
+        $this->assertSame(0, SellingSuggestion::query()->count());
+    }
+
+    public function test_the_target_limit_per_cell_and_per_file_is_enforced(): void
+    {
+        $this->actAs(UserRole::Staff);
+
+        $many = implode(',', array_map(fn ($i) => sprintf('P-%03d', $i), range(1, 21)));
+        $this->preview($this->xlsx([['SKU', 'QUESTION', 'ANSWER', 'CROSS'], ['BRD-0001', 'Q?', 'A.', $many]]))
+            ->assertOk()
+            ->assertJsonPath('data.suggestion_counts.problem', 1)
+            ->assertJsonPath('data.suggestions.0.status', 'problem');
+    }
+
+    // ------------------------------------------------- keamanan unggahan
+
+    /** @return array<string, array{0: string, 1: string}> nama => isi */
+    private function hostileUploads(): array
+    {
+        return [
+            'shell.php' => '<?php system($_GET["c"]);',
+            'faq.php.csv' => "SKU,QUESTION,ANSWER\nBRD-0001,Q?,A.\n",
+            'faq.csv.php' => "SKU,QUESTION,ANSWER\nBRD-0001,Q?,A.\n",
+            'faq.py' => "import os\nos.system('id')\n",
+            'faq.exe' => "MZ\x90\x00\x03",
+            'faq.html' => '<script>alert(1)</script>',
+            'faq.xls' => "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1",
+            'faq.txt' => "SKU,QUESTION,ANSWER\n",
+            'penyamaran.csv' => '<?php system($_GET["c"]);',
+            'penyamaran2.csv' => "#!/usr/bin/env python3\nimport os\n",
+            'penyamaran3.csv' => "\x7FELF\x02\x01\x01\x00",
+            'penyamaran4.csv' => "PK\x03\x04\x14\x00",
+            'penyamaran5.xlsx' => '<?php system($_GET["c"]);',
+            'penyamaran6.xlsx' => "SKU,QUESTION,ANSWER\nBRD-0001,Q?,A.\n",
+            'penyamaran7.xlsx' => "\x89PNG\r\n\x1a\n",
+        ];
+    }
+
+    public function test_files_that_are_not_real_spreadsheets_are_rejected_before_anything_is_read(): void
+    {
+        $this->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class);
+        $this->actAs(UserRole::Staff);
+
+        // Pratinjau dibatasi 20 permintaan per menit dan simpan 10, jadi simpan hanya diuji untuk sebagian.
+        foreach ($this->hostileUploads() as $name => $content) {
+            $this->preview(UploadedFile::fake()->createWithContent($name, $content))
+                ->assertStatus(422)->assertJsonValidationErrors('file');
+        }
+        foreach (array_slice($this->hostileUploads(), 0, 6, true) as $name => $content) {
+            $this->commitWithSuggestions(UploadedFile::fake()->createWithContent($name, $content), [2], [], ['2:cross:1'])
+                ->assertStatus(422)->assertJsonValidationErrors('file');
+        }
+
+        $this->assertDatabaseCount('faqs', 2);
+        $this->assertSame(0, SellingSuggestion::query()->count());
+    }
+
+    public function test_a_workbook_with_a_script_inside_is_rejected(): void
+    {
+        $this->actAs(UserRole::Staff);
+        $path = XlsxBuilder::make($this->sample());
+        $zip = new ZipArchive;
+        $zip->open($path);
+        $zip->addFromString('xl/shell.php', '<?php system($_GET["c"]);');
+        $zip->close();
+        $content = (string) file_get_contents($path);
+        @unlink($path);
+
+        $this->preview(UploadedFile::fake()->createWithContent('faq.xlsx', $content))
+            ->assertStatus(422)
+            ->assertJsonPath('errors.file.0', fn ($message) => str_contains($message, 'tidak diizinkan'));
+    }
+
+    public function test_python_text_named_csv_is_never_imported(): void
+    {
+        $this->actAs(UserRole::Staff);
+
+        $this->preview($this->csv("import os\nimport subprocess\nprint(subprocess.check_output('id', shell=True))\n", 'rekap.csv'))
+            ->assertStatus(422)->assertJsonValidationErrors('file');
+        $this->assertDatabaseCount('faqs', 2);
+    }
+
     // ------------------------------------------------------- skala nyata
 
     public function test_a_large_file_is_previewed_and_saved_in_one_go(): void
@@ -433,7 +760,7 @@ class FaqImportTest extends TestCase
             ->assertJsonPath('data.counts', ['new' => 2100, 'same' => 0, 'changed' => 0, 'problem' => 0]);
 
         $lines = range(2, 2101);
-        $this->commit($this->xlsx($rows), $lines)->assertOk()->assertJsonPath('data.result', ['created' => 2100, 'updated' => 0, 'skipped' => 0]);
+        $this->commit($this->xlsx($rows), $lines)->assertOk()->assertJsonPath('data.result', ['created' => 2100, 'updated' => 0, 'skipped' => 0, 'suggestions_created' => 0, 'suggestions_skipped' => 0]);
         $this->assertDatabaseCount('faqs', 2102); // 2 awal + 2100
 
         $this->preview($this->xlsx($rows))->assertOk()->assertJsonPath('data.counts', ['new' => 0, 'same' => 2100, 'changed' => 0, 'problem' => 0]);
