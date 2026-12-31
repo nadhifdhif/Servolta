@@ -19,7 +19,7 @@ unzip -o /mnt/c/Users/HP/Downloads/servolta-backend-auth-siap.zip -d .
 bash scripts/setup-auth.sh
 ```
 Skrip ini tidak menjalankan migrasi dan tidak menghapus data. Ia memeriksa PHP, Sanctum, rute API, dan berkas paket, serta menambahkan pengaturan `.env` yang belum ada
-(`AUTH_TOKEN_DAYS`, `CORS_ALLOWED_ORIGINS`, `LOCKOUT_ATTEMPTS`, `LOCKOUT_MINUTES`, `PASSWORD_CHECK_BREACHED`) tanpa menimpa nilai Anda.
+(`AUTH_TOKEN_HOURS`, `CORS_ALLOWED_ORIGINS`, `LOCKOUT_ATTEMPTS`, `LOCKOUT_MINUTES`, `PASSWORD_CHECK_BREACHED`) tanpa menimpa nilai Anda.
 Tanda `[!!]` berarti ada yang perlu diperbaiki sebelum lanjut. Jika skrip membuat `bootstrap/app.php.bak`, hapus setelah memeriksa dan jangan di-commit.
 
 ## 3. Database: pilih satu

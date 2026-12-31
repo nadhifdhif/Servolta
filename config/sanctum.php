@@ -50,7 +50,9 @@ return [
     |
     */
 
-    'expiration' => null,
+    // Sama dengan masa berlaku token (servolta.token_hours). Berlaku juga untuk token yang dibuat tanpa
+    // expires_at, dan menghitung dari waktu pembuatan token, jadi token lama (mis. 7 hari) ikut terpotong.
+    'expiration' => max(1, (int) env('AUTH_TOKEN_HOURS', 10)) * 60,
 
     /*
     |--------------------------------------------------------------------------

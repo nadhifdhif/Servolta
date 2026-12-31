@@ -46,11 +46,13 @@ class AuthController extends Controller
         $user->forceFill(['failed_logins' => 0, 'locked_until' => null])->save();
         $this->log($request, $user, $code, true, null);
 
-        $token = $user->createToken('web', ['*'], now()->addDays(config('servolta.token_days')))->plainTextToken;
+        $expiresAt = now()->addHours(max(1, (int) config('servolta.token_hours')));
+        $token = $user->createToken('web', ['*'], $expiresAt)->plainTextToken;
 
         return response()->json([
             'token' => $token,
             'token_type' => 'Bearer',
+            'expires_at' => $expiresAt->toIso8601String(),
             'user' => new UserResource($user),
         ]);
     }

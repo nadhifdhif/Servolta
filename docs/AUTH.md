@@ -9,7 +9,7 @@ Pengguna masuk dengan **kode login** dan kata sandi. Email tidak dipakai sama se
 
 ## Alur
 1. `POST /api/login` dengan `{ "code": "...", "password": "..." }` mengembalikan token Bearer (Laravel Sanctum). Frontend mengirim `Authorization: Bearer <token>` di setiap permintaan.
-2. Token berlaku `AUTH_TOKEN_DAYS` hari (bawaan 7). Setelah itu, atau bila dicabut, API membalas `401` dan frontend mengembalikan pengguna ke halaman login.
+2. Token berlaku `AUTH_TOKEN_HOURS` jam (bawaan **10**), dihitung sejak masuk dan tidak diperpanjang oleh pemakaian. Respons login memuat `expires_at`. Setelah itu, atau bila dicabut, API membalas `401` dan frontend mengembalikan pengguna ke halaman login (halaman yang sedang dibuka diingat lewat `?redirect=`). Variabel lama `AUTH_TOKEN_DAYS` tidak dipakai lagi dan boleh dihapus dari `.env`.
 3. Tidak ada pendaftaran publik. Akun dibuat Admin/Supervisor lewat menu Pengguna, atau akun Admin pertama lewat perintah artisan.
 4. **Kata sandi sementara:** akun baru, atau akun yang sandinya direset admin, ditandai `must_change_password`. Sampai sandi diganti, semua endpoint (kecuali `/me`, `/me/password`, `/logout`, `/logout-all`) membalas `403` dengan `"code": "password_change_required"`.
 
@@ -39,7 +39,7 @@ Catatan: penguncian per akun bisa dimanfaatkan untuk mengunci orang lain dengan 
 
 ## Pengaturan `.env`
 ```
-AUTH_TOKEN_DAYS=7
+AUTH_TOKEN_HOURS=10
 CORS_ALLOWED_ORIGINS=http://localhost:5173
 LOCKOUT_ATTEMPTS=10
 LOCKOUT_MINUTES=15

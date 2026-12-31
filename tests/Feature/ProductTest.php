@@ -95,6 +95,24 @@ class ProductTest extends TestCase
         $this->assertDatabaseCount('faqs', 0);
     }
 
+    public function test_product_names_up_to_300_characters_are_accepted(): void
+    {
+        $this->actAs(UserRole::Staff);
+
+        $long = str_repeat('n', 300);
+        $this->postJson('/api/products', ['sku' => 'LONG-1', 'name' => $long])
+            ->assertCreated()
+            ->assertJsonPath('data.name', $long);
+        $this->assertSame($long, Product::query()->where('sku', 'LONG-1')->value('name'));
+
+        $this->postJson('/api/products', ['sku' => 'LONG-2', 'name' => $long.'x'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('name');
+
+        $this->putJson('/api/products/'.Product::query()->where('sku', 'LONG-1')->value('id'), ['sku' => 'LONG-1', 'name' => $long.'x'])
+            ->assertStatus(422);
+    }
+
     public function test_specs_are_validated_and_returned_as_pairs(): void
     {
         $p = Product::query()->create(['sku' => 'A-1', 'name' => 'Satu']);

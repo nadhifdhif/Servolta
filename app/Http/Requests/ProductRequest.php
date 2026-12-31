@@ -33,7 +33,7 @@ class ProductRequest extends FormRequest
                 'regex:/^[A-Z0-9][A-Z0-9._\-\/]*$/',
                 Rule::unique('products', 'sku')->ignore($current?->id),
             ],
-            'name' => ['required', 'string', 'max:150'],
+            'name' => ['required', 'string', 'max:300'],
         ];
     }
 

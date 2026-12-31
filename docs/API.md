@@ -5,7 +5,7 @@ Kesalahan validasi: `422 { "message": "...", "errors": { "kolom": ["pesan"] } }`
 
 | Method | Endpoint | Keterangan | Akses |
 | --- | --- | --- | --- |
-| POST | `/api/login` | Masuk dengan `code` + `password`, mengembalikan token | Publik (5x/menit per kode+IP) |
+| POST | `/api/login` | Masuk dengan `code` + `password`. `200 {token, token_type, expires_at, user}`; token berlaku **10 jam** (`AUTH_TOKEN_HOURS`) sejak masuk, lalu API membalas `401` | Publik (5x/menit per kode+IP) |
 | POST | `/api/logout` | Keluar | Login |
 | GET | `/api/me` | Pengguna saat ini + `permissions` | Login |
 | PUT | `/api/me` | Ubah nama sendiri | Login |
@@ -23,9 +23,17 @@ Kesalahan validasi: `422 { "message": "...", "errors": { "kolom": ["pesan"] } }`
 | PUT | `/api/products/{id}` | Ubah produk | `write_products` |
 | DELETE | `/api/products/{id}` | Hapus produk beserta FAQ dan file-nya | `write_products` |
 | PUT | `/api/products/{id}/specs` | Ganti spesifikasi: `{specs: [{label, value}]}` | `write_products` |
+| POST | `/api/imports/sku` | Unggah `.xlsx`/`.csv` (multipart `file`); dianalisis, belum menyimpan produk. `201 {data: batch}` | `write_products` |
+| GET | `/api/imports/{id}` | Ringkasan impor `{data: batch}` (hanya pemilik atau Admin) | `write_products` |
+| GET | `/api/imports/{id}/rows` | Baris pratinjau, berhalaman: `?status=new\|same\|changed\|problem&warning=1&q=&per_page=10..200&page=` | `write_products` |
+| PUT | `/api/imports/{id}/selection` | Pilih/lepas baris: `{selected, ids: [..]}` atau `{selected, status: new\|changed\|all}`; mengembalikan `{data: batch}` | `write_products` |
+| POST | `/api/imports/{id}/commit` | Simpan baris terpilih ke produk; `{data: batch}` dengan `result {created, updated, skipped}` | `write_products` |
+| DELETE | `/api/imports/{id}` | Batalkan pratinjau (204); produk tidak disentuh | `write_products` |
 | GET | `/api/products/{id}/faqs` | FAQ produk | Login |
 | POST | `/api/products/{id}/faqs` | Tambah FAQ (`question`, `answer`) | `write_faq` |
 | PUT | `/api/faqs/{id}` | Ubah FAQ | `write_faq` |
+| POST | `/api/faq-imports/preview` | Impor FAQ dari `.xlsx`/`.csv` (multipart `file`): membaca dan menganalisis, **tanpa menulis apa pun**. `200 {data: {filename, total_rows, counts, warnings, ignored_columns, has_suggestion_columns, rows, suggestion_counts, suggestion_warnings, suggestions}}` (`suggestions` = saran dari kolom CROSS/UP) | `write_faq` |
+| POST | `/api/faq-imports/commit` | Simpan impor FAQ: berkas yang SAMA lagi + nomor baris terpilih (`new[]`, `changed[]`) dan kunci saran terpilih (`suggestions[]`, bentuk `baris:cross:urutan` / `baris:upsell:urutan`); dianalisis ulang terhadap database saat ini. `200 {data: {result: {created, updated, skipped, suggestions_created, suggestions_skipped}}}` | `write_faq` (+ `write_selling` bila `suggestions[]` terisi) |
 | DELETE | `/api/faqs/{id}` | Hapus FAQ (204) | `write_faq` |
 | GET | `/api/products/{id}/selling` | Saran upselling & cross selling produk, lengkap dengan `target {id, sku, name}` | Login |
 | POST | `/api/products/{id}/selling` | Tambah saran: `type` (`upsell`/`cross`), `target_id`, `pitch` (maks. 1000) | `write_selling` |
@@ -65,3 +73,9 @@ php artisan servolta:create-admin email@perusahaan.com --name="Nama Admin"   # s
 Bila email sudah ada, akun itu dijadikan Admin dan diaktifkan. Seeder akun uji tidak berjalan di produksi.
 
 Rincian autentikasi: lihat `docs/AUTH.md`.
+
+Bentuk `batch`: `{id, kind: "sku", filename, status: "preview"|"committed"|"discarded", expired, total_rows, counts: {new, same, changed, problem}, selected: {new, changed}, warnings, result, expires_at, created_at, committed_at}`.
+Bentuk baris: `{id, line, sku, name, status, selected, existing_name, message, warning}`.
+Kesalahan unggahan memakai bentuk validasi standar (`422`, `errors.file[0]`); aksi pada impor yang sudah disimpan/dibatalkan/kedaluwarsa dibalas `409`; simpan tanpa pilihan dibalas `422`. Penjelasan lengkap: `docs/IMPORT.md`.
+
+Bentuk baris impor FAQ: `{line, sku, product_name, question, answer, status: "new"|"same"|"changed"|"problem", selected, existing_id, existing_answer, message, warning}`. Impor FAQ **tidak punya tabel penampung**; lihat `docs/IMPORT.md`.
